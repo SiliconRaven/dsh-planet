@@ -888,10 +888,43 @@ export function* regionBuildSteps(isl, L) {
     target.pin(x, gY, z).flush();
   };
 
+  const buildUser = (x, z, yaw, k, fn, box) => {
+    const toon = [], glass = [], smoke = [];
+    let ok = true;
+    try {
+      fn(workHelpers((...a) => toon.push(a), (...a) => glass.push(a), (...p) => smoke.push(p), 1));
+    } catch { ok = false; }
+    const finite = (geo) => { const p = geo?.attributes?.position?.array; if (!p) return false; for (let i = 0; i < p.length; i++) if (!Number.isFinite(p[i])) return false; return true; };
+    if (ok && toon.length + glass.length > 0 && [...toon, ...glass].every(([geo]) => finite(geo))) {
+      const m = new Matrix4().makeRotationY(yaw).setPosition(x, gY, z), sc = new Matrix4().makeScale(0.001 * k, 0.001 * k, 0.001 * k);
+      for (const [geo, hex, mat, uv, opt] of toon) { geo.applyMatrix4(sc).applyMatrix4(m); emitToon(geo, hex, mat, uv, opt); }
+      for (const [geo, hex, lit] of glass) { geo.applyMatrix4(sc).applyMatrix4(m); emitGlass(geo, hex, lit); }
+      for (const [px, py, pz] of smoke) if ([px, py, pz].every(Number.isFinite)) { const v = new Vector3(px, py, pz).applyMatrix4(sc).applyMatrix4(m); stacks.push(bp([v.x, v.y, v.z], x, z)); }
+      kit.pin(x, gY, z).flush();
+      return true;
+    }
+    for (const [geo] of [...toon, ...glass]) geo?.dispose?.();
+    kit.box(box.w, box.h, box.d, { y: box.h / 2 }, spec.pal.wall, MAT.wall, (px, py, pz) => [px + pz, py], { lines: true });
+    kit.flush(x, gY, z, yaw);
+    return false;
+  };
+
   // ---------------------------------------------------------------- homes
   const styleFn = houseStyleFn(spec.houseStyle, spec.look);
   for (const h of L.houses) {
     const hr = mulberry32((spec.seed + h.i * 7919) >>> 0);
+    if (h.custom) {
+      const c = h.custom;
+      buildUser(c.x, c.z, h.yaw, c.k, (P) => c.build(P, { rnd: hr, pal: spec.pal, snow, level: spec.level, variant: h.i, floors: h.floors, home: true }), c);
+      const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw), fr = (c.d / 2) + 0.002;
+      glowPts.push(bp([c.x + fx * fr, gY + c.h * 0.4, c.z + fz * fr], h.x, h.z));
+      const dp = bp([h.x + fx * (h.d / 2), gY, h.z + fz * (h.d / 2)], h.x, h.z);
+      doors.push({ house: h.i, x: dp[0], y: dp[1], z: dp[2], yaw: h.yaw, tilt: tiltOf(h.x, h.z), w: 0, h: 0, color: null, tent: true, arch: false, top: c.h, custom: true });
+      lowKit.box(c.w, c.h, c.d, { y: c.h / 2 }, spec.pal.wall, MAT.wall);
+      lowKit.flush(c.x, gY, c.z, h.yaw);
+      if (h.i % 3 === 2) yield "rb-homes";
+      continue;
+    }
     const info = styleFn(kit, S, { floors: h.floors, pal: spec.pal, rnd: hr, w: h.w, d: h.d, snow, look: spec.look, variant: h.i });
     kit.flush(h.x, gY, h.z, h.yaw);
     const place = ([x, y, z]) => { const [dx, dz] = rotY(x, z, h.yaw); return bp([h.x + dx, gY + y, h.z + dz], h.x, h.z); };

@@ -93,7 +93,7 @@ export function makeKit(out) {
       for (const { g, opt, kind } of local) {
         if (yaw) g.rotateY(yaw);
         g.translate(x, y, z);
-        if (anchor) g.userData.anchor = anchor;
+        if (anchor) g.userData = { ...g.userData, anchor };
         if (kind === "glass") { out.glass.push(g); continue; }
         out.toon.push(g);
         // (tiny parts get no outline: at any distance it would be a dark smudge, and it doubles their triangles)
@@ -105,10 +105,10 @@ export function makeKit(out) {
           let src = g;
           if (opt.hull && opt.hull !== true) { src = prep(opt.hull); if (yaw) src.rotateY(yaw); src.translate(x, y, z); }
           const h = hullOf(src, inkOf(opt.ink ?? 0x777777), opt.w ?? 1);
-          if (anchor) h.userData.anchor = anchor;
+          if (anchor) h.userData = { ...h.userData, anchor };
           out.hull.push(h);
         }
-        if (opt.lines && out.lines) { const l = new EdgesGeometry(g, 30); if (anchor) l.userData.anchor = anchor; out.lines.push(l); }
+        if (opt.lines && out.lines) { const l = new EdgesGeometry(g, 30); if (anchor) l.userData = { ...l.userData, anchor }; out.lines.push(l); }
       }
       local = [];
     },

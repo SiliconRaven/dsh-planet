@@ -4,6 +4,7 @@
 //   - snapToGrid(x, z, step): island-local grid snapping
 //   - checkPlacementValid(layout, candidate, opts): overlap check vs water, pond, plaza, roads, buildings
 import { boxesOverlap, boxPointDist, lotBox } from "./plan.js";
+import { resolveHouseReplacement } from "./blueprint.js";
 import { cityTowerName } from "./zoning.js";
 import { plotKey, costOf } from "../shared/buildCost.js";
 import { FILLER_NAMES, LEISURE_NAMES } from "../client/planNames.js";
@@ -117,7 +118,8 @@ export function collectBuildings(L, { islandId = null, islandTitle = "", assets 
     const pk = plotKey("home", look, String(h.i), h.x, h.z, seed);
     const height = h.custom?.h ?? ((S.storey ?? 0.024) * (h.floors ?? 1) + (S.house?.roof ?? 0.014));
     const isCustom = Boolean(h.custom);
-    const repAsset = isCustom && bpCur?.replace?.houses ? assetById.get(bpCur.replace.houses) : null;
+    const repId = isCustom ? (resolveHouseReplacement(bpCur?.replace?.houses, h.floors) ?? h.custom?.id ?? null) : null;
+    const repAsset = typeof repId === "string" ? assetById.get(repId) : null;
     const src = isCustom ? sourceInfo(bpBy, "player") : sourceInfo(null, "autogen");
     const rec = {
       id: pk, plotKey: pk, kind: "house", typeLabel: "住宅",

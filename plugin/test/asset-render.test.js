@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { BoxGeometry } from "three";
 import { blocksToGeometry, emitAsset } from "../src/scene/customAssets.js";
+import { makeKit } from "../src/scene/kit.js";
+import { sagAt } from "../src/scene/bend.js";
+import { layoutIsland } from "../src/scene/islands.js";
+import { buildIsland } from "../src/scene/build.js";
+import { collectBuildings } from "../src/scene/inspectBuild.js";
 import { homeLabelHeight } from "../src/scene/index.js";
 import { DEFAULT_PERSON_H, makeScale } from "../src/scene/scale.js";
 import { createAssetRenderer } from "../lib/host-asset-render.js";
@@ -317,4 +323,145 @@ test("createIslandRenderer supports showPeople (default true, serves whale-maid 
   assert.equal(seenData.showPeople, false);
   assert.equal(seenData.characterPack, null);
   assert.equal(disabledPackStatus, 404);
+});
+
+test("emitAsset and kit.flush isolate userData across repeated instances so bent houses stay aligned with their hulls", () => {
+  const model = blocksToGeometry({
+    parts: [
+      { shape: "box", size: [40, 56, 36], pos: [0, 28, 0], color: "#d4b48c", mat: "toon" },
+      { shape: "box", size: [14, 16, 2], pos: [0, 26, 18.4], color: "#76b0d8", mat: "window" },
+    ],
+  });
+  assert(model.ok);
+
+  // 1) emitAsset must return clones with distinct userData objects
+  const firstRun = [], secondRun = [];
+  emitAsset(model, (g) => firstRun.push(g), (g) => firstRun.push(g));
+  emitAsset(model, (g) => secondRun.push(g), (g) => secondRun.push(g));
+  assert.equal(firstRun.length, secondRun.length);
+  for (let i = 0; i < firstRun.length; i++) {
+    assert.notEqual(firstRun[i].userData, secondRun[i].userData, "cloned geometries must not share userData");
+    firstRun[i].userData.anchor = [1, 2, 3];
+    assert.equal(secondRun[i].userData.anchor, undefined);
+    firstRun[i].dispose();
+    secondRun[i].dispose();
+  }
+
+  // 2) kit.flush defense-in-depth: even if two geometries arrive sharing a userData object, anchors stay independent
+  const out = { toon: [], hull: [], glass: [] };
+  const kit = makeKit(out);
+  const shared = new BoxGeometry(0.02, 0.02, 0.02);
+  const gA = shared.clone();
+  const gB = shared.clone();
+  assert.equal(gA.userData, gB.userData, "Three r170 clone() shares userData by reference");
+  kit.part(gA, 0xcc8866);
+  kit.flush(-0.2, 0.03, 0, 0);
+  kit.part(gB, 0xcc8866);
+  kit.flush(0.2, 0.03, 0, 0);
+  assert.deepEqual(out.toon[0].userData.anchor, [-0.2, 0.03, 0]);
+  assert.deepEqual(out.toon[1].userData.anchor, [0.2, 0.03, 0]);
+  shared.dispose();
+  for (const list of Object.values(out)) for (const g of list) g.dispose();
+
+  // 3) Full island build regression: 6 custom houses on opposite sides of an island (R = 2.0)
+  const houseModel = {
+    id: "asset-11111111-2222-3333-4444-555555555555",
+    name: "测试小屋",
+    w: 40, d: 36, h: 56, isAi: true, triangles: model.triangles,
+    build(P) { emitAsset(model, P.put, P.glass); },
+  };
+  const isl = {
+    id: "ws:bend-regression", kind: "workspace", seed: 1337, residents: 16,
+    growth: {
+      size: 1.15, level: 4, lively: true, specialty: [],
+      houses: Array.from({ length: 6 }, () => ({ floors: 1, residents: 2 })),
+    },
+    style: { biome: "meadow", houseStyle: "cottage", terrain: "plain", palette: 0, extras: [] },
+  };
+  const R = 2.0;
+  const L = layoutIsland(isl, { R, bp: { replace: { houses: houseModel }, fillers: { max: 0 }, leisure: { max: 0 } } });
+  L.trees = [];
+  assert.ok(L.houses.length >= 4, "need multiple houses across the island");
+  assert.ok(L.houses.every((h) => h.custom?.id === houseModel.id));
+  const built = buildIsland(isl, L);
+  assert.ok(built.detail.toon && built.detail.hull && built.detail.glass);
+
+  const houseMaxY = (geo, c, yaw) => {
+    const pos = geo.attributes.position;
+    const cos = Math.cos(yaw), sin = Math.sin(yaw);
+    const hw = c.w / 2 + 0.003, hd = c.d / 2 + 0.003;
+    let maxY = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const dx = pos.getX(i) - c.x, dz = pos.getZ(i) - c.z;
+      const lx = dx * cos - dz * sin;
+      const lz = dx * sin + dz * cos;
+      if (Math.abs(lx) <= hw && Math.abs(lz) <= hd) {
+        const y = pos.getY(i);
+        if (y > maxY) maxY = y;
+      }
+    }
+    return maxY;
+  };
+
+  for (const h of L.houses) {
+    const c = h.custom;
+    const expectedTop = L.groundY - sagAt(R, c.x, c.z) + c.h;
+    const toonTop = houseMaxY(built.detail.toon, c, h.yaw);
+    const hullTop = houseMaxY(built.detail.hull, c, h.yaw);
+    const glassTop = houseMaxY(built.detail.glass, c, h.yaw);
+    assert.ok(Number.isFinite(toonTop) && Number.isFinite(hullTop) && Number.isFinite(glassTop));
+    assert.ok(Math.abs(toonTop - hullTop) < 0.002, `house ${h.i}: toon/hull top mismatch (${(toonTop * 1000).toFixed(1)} vs ${(hullTop * 1000).toFixed(1)} mm)`);
+    assert.ok(Math.abs(toonTop - expectedTop) < 0.006, `house ${h.i}: toon top drifted from grounded height (${(toonTop * 1000).toFixed(1)} vs ${(expectedTop * 1000).toFixed(1)} mm)`);
+    assert.ok(glassTop <= expectedTop + 0.006, `house ${h.i}: glass floated above roof (${(glassTop * 1000).toFixed(1)} mm)`);
+  }
+  for (const set of [built.detail, built.low]) for (const g of Object.values(set)) g?.dispose?.();
+  model.toon?.dispose();
+  model.glass?.dispose();
+});
+
+test("templatePlanner and inspectBuild support floor-mapped replace.houses without upscaling", () => {
+  const id2F = "asset-22222222-2222-3333-4444-555555555555";
+  const id3F = "asset-33333333-2222-3333-4444-555555555555";
+  const m2 = { id: id2F, name: "二层石屋", w: 42, d: 38, h: 90, isAi: true, triangles: 48, build() {} };
+  const m3 = { id: id3F, name: "三层塔屋", w: 46, d: 42, h: 145, isAi: true, triangles: 72, build() {} };
+  const isl = {
+    id: "ws:medieval-floors", kind: "workspace", seed: 777, residents: 10,
+    growth: {
+      size: 1.0, level: 6, lively: true, specialty: [],
+      houses: [{ floors: 1, residents: 2 }, { floors: 2, residents: 3 }, { floors: 3, residents: 3 }, { floors: 4, residents: 2 }],
+    },
+    style: { biome: "meadow", houseStyle: "medieval", terrain: "plain", palette: 0, extras: [] },
+  };
+  const L = layoutIsland(isl, { R: 1.5, bp: { replace: { houses: { "2": m2, "3+": m3 } } } });
+  const h1 = L.houses.find((h) => h.floors === 1);
+  const h2 = L.houses.find((h) => h.floors === 2);
+  const h3 = L.houses.find((h) => h.floors === 3);
+  const h4 = L.houses.find((h) => h.floors === 4);
+  assert.ok(h1 && h2 && h3 && h4);
+  assert.equal(h1.custom, undefined, "omitted floor 1 stays built-in");
+  assert.equal(h2.custom?.id, id2F);
+  assert.ok(h2.custom.k <= 1, "must not upscale small house model");
+  assert.equal(h2.custom.rawW, 42);
+  assert.equal(h2.custom.rawH, 90);
+  assert.equal(h3.custom?.id, id3F);
+  assert.equal(h4.custom?.id, id3F);
+
+  const buildings = collectBuildings(L, {
+    islandId: isl.id,
+    islandTitle: "中世纪",
+    assets: [
+      { id: id2F, name: "二层石屋", triangles: 48 },
+      { id: id3F, name: "三层塔屋", triangles: 72 },
+    ],
+    blueprint: { by: "agent:s1", current: { v: 2, replace: { houses: { "2": id2F, "3+": id3F } } } },
+  });
+  const bh = (idx) => buildings.find((b) => b.kind === "house" && b.houseIndex === idx);
+  assert.equal(bh(h1.i).isAsset, false);
+  assert.equal(bh(h1.i).assetId, null);
+  assert.equal(bh(h2.i).isAsset, true);
+  assert.equal(bh(h2.i).assetId, id2F);
+  assert.equal(bh(h2.i).triangles, 48);
+  assert.equal(bh(h3.i).isAsset, true);
+  assert.equal(bh(h3.i).assetId, id3F);
+  assert.equal(bh(h4.i).assetId, id3F);
 });

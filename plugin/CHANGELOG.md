@@ -1,5 +1,10 @@
 # 更新日志
 
+## 0.1.1
+
+- **修复自制模型漂浮与描边分离**：修复重复摆放的自制模型（`replace.houses`、`replace.infra`、分区模型池）因 Three.js `BufferGeometry.clone()` 在多个实例间共享 `userData.anchor` 而出现漂浮、歪斜及与深色描边错位的问题。
+- **住宅替换一致性**：补齐大陆模式（`region.js`）对自制住宅替换（`replace.houses`）的支持，并在街区模板风格（`templatePlanner.js`）与建筑查看（`inspectBuild.js`）中支持按楼层映射的 `replace.houses`。
+
 ## 0.1.0
 
 第一个公开版本。

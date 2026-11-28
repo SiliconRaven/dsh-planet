@@ -1145,6 +1145,7 @@ export function emitAsset(result, put, glass, opts) {
     const { mat = MAT.wall, uv = null, ...opt } = opts ?? {};
     for (const g of groups) {
       const owned = g.geometry.clone();
+      owned.userData = {};
       if (g.channel === "glass") glass(owned, g.color, g.lit);
       else put(owned, g.color, mat, uv, opt);
     }

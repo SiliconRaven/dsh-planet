@@ -29,6 +29,7 @@ import {
   resolveTemplateModel,
 } from "./templates/index.js";
 import { angleDiff, clamp, hashString, mulberry32, yawOf } from "./util.js";
+import { resolveHouseReplacement } from "./blueprint.js";
 
 const DEG = Math.PI / 180;
 const TREE_R = 0.009;
@@ -1139,11 +1140,14 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
   }
 
   if (B?.houses) {
-    const m = B.houses;
     for (const h of houses) {
-      const k = fitK(m, h.w, h.d), w = (m.w / 1000) * k, d = (m.d / 1000) * k, back = (h.d - d) / 2;
+      const m = resolveHouseReplacement(B.houses, h.floors);
+      if (!m) continue;
+      const k = Math.min(1, fitK(m, h.w, h.d)), w = (m.w / 1000) * k, d = (m.d / 1000) * k, back = (h.d - d) / 2;
       h.custom = {
+        id: m.id ?? null, name: m.name ?? m.id ?? null,
         build: m.build, k, w, d, h: (m.h / 1000) * k,
+        rawW: m.w, rawD: m.d, rawH: m.h,
         x: h.x - Math.sin(h.yaw) * back, z: h.z - Math.cos(h.yaw) * back,
         isAi: !!m.isAi, triangles: Number.isFinite(m.triangles) ? m.triangles : 0,
       };
