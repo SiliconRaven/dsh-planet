@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星球 · 12 预设质量关总览</title>
+<link rel="icon" href="data:,">
+<style>
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  background: #101522;
+  color: #edf1f8;
+  font: 12px/1.35 "Microsoft YaHei", system-ui, sans-serif;
+}
+body.day {
+  background: #e6eef7;
+  color: #1c2434;
+}
+#bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(18, 23, 36, 0.95);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 8px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: center;
+}
+body.day #bar {
+  background: rgba(244, 248, 253, 0.96);
+  border-bottom-color: rgba(25, 40, 70, 0.14);
+}
+#bar h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffe3a8;
+}
+body.day #bar h1 {
+  color: #1f365c;
+}
+#bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+#bar input[type="number"] {
+  width: 68px;
+  background: #232b40;
+  color: #f3f6fc;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font: inherit;
+}
+body.day #bar input[type="number"] {
+  background: #fff;
+  color: #1c2434;
+  border-color: rgba(25, 40, 70, 0.22);
+}
+#bar button {
+  background: #3563c2;
+  color: #fff;
+  border: 0;
+  border-radius: 5px;
+  padding: 4px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+#bar button:hover { background: #4678df; }
+#summary {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(56, 189, 128, 0.18);
+  color: #7df2b8;
+  border: 1px solid rgba(56, 189, 128, 0.38);
+}
+body.day #summary {
+  background: rgba(24, 148, 92, 0.12);
+  color: #11663f;
+  border-color: rgba(24, 148, 92, 0.35);
+}
+#summary.bad {
+  background: rgba(235, 77, 94, 0.2);
+  color: #ff9da7;
+  border-color: rgba(235, 77, 94, 0.45);
+}
+body.day #summary.bad {
+  color: #a61e2e;
+}
+#wrap {
+  padding: 10px 12px 24px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: 146px repeat(9, minmax(156px, 1fr));
+  gap: 6px;
+  align-items: stretch;
+}
+.col-head {
+  text-align: center;
+  font-weight: 700;
+  font-size: 12px;
+  padding: 6px 4px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #dbe4f5;
+}
+body.day .col-head {
+  background: rgba(25, 45, 80, 0.08);
+  color: #263959;
+}
+.col-head.size-sep {
+  border-left: 2px solid rgba(110, 165, 255, 0.35);
+}
+.row-label {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+body.day .row-label {
+  background: rgba(255, 255, 255, 0.85);
+  border-color: rgba(25, 45, 80, 0.12);
+}
+.row-label .name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffe3a8;
+}
+body.day .row-label .name {
+  color: #1b2f52;
+}
+.row-label .meta {
+  font-size: 11px;
+  color: #9ba8c2;
+  margin-top: 3px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+body.day .row-label .meta {
+  color: #546582;
+}
+.row-label .pill {
+  display: inline-block;
+  margin-top: 5px;
+  align-self: flex-start;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(98, 152, 255, 0.2);
+  color: #b7d3ff;
+}
+body.day .row-label .pill {
+  background: rgba(48, 102, 200, 0.12);
+  color: #214e9c;
+}
+.row-label .pill.tpl {
+  background: rgba(240, 168, 72, 0.22);
+  color: #ffd391;
+}
+body.day .row-label .pill.tpl {
+  background: rgba(204, 118, 24, 0.14);
+  color: #8f4d08;
+}
+.cell {
+  position: relative;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #171e30;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  aspect-ratio: 6 / 5;
+}
+body.day .cell {
+  background: #b7d7f0;
+  border-color: rgba(25, 45, 80, 0.16);
+}
+.cell.size-sep {
+  border-left: 2px solid rgba(110, 165, 255, 0.35);
+}
+.cell.fail {
+  border-color: #f05264;
+  box-shadow: 0 0 0 1px rgba(240, 82, 100, 0.65);
+}
+.cell img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.badge-tl {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  background: rgba(14, 18, 28, 0.78);
+  color: #eef3fc;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font: 10px/1.25 ui-monospace, Consolas, monospace;
+}
+.badge-tr {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font: 700 10px/1.25 ui-monospace, Consolas, monospace;
+  background: rgba(24, 148, 92, 0.88);
+  color: #fff;
+}
+.badge-tr.fail {
+  background: rgba(214, 48, 68, 0.92);
+}
+.badge-bl {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  right: 4px;
+  background: rgba(12, 16, 26, 0.80);
+  color: #dce4f5;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font: 10px/1.25 ui-monospace, Consolas, monospace;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+.metric-bad {
+  color: #ff7c8a;
+  font-weight: 700;
+}
+.metric-ok {
+  color: #84f2bc;
+}
+</style>
+<script type="importmap">{"imports":{"three":"../node_modules/three/build/three.module.js","three/examples/jsm/":"../node_modules/three/examples/jsm/"}}</script>
+</head>
+<body>
+<header id="bar">
+  <h1>12 预设质量关总览 (3 尺寸 × 3 等级 = 108 格)</h1>
+  <label><input type="checkbox" id="night"> 夜晚</label>
+  <label><input type="checkbox" id="bloom" checked> 泛光</label>
+  <label>种子 <input id="seed" type="number" min="0" max="999999" value="42"></label>
+  <button id="rerender" type="button">重新渲染</button>
+  <div id="summary">准备渲染…</div>
+</header>
+<main id="wrap">
+  <div id="grid" class="grid"></div>
+</main>
+<script type="module" src="./presets-gallery.js"></script>
+</body>
+</html>

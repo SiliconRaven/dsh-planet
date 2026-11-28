@@ -1,0 +1,7 @@
+{
+  "parts": [
+    { "shape": "box", "size": [12, 2, 9], "pos": [0, 1, 0], "color": "#35404d" },
+    { "shape": "cyl", "size": [3, 15, 3], "pos": [0, 9.5, 0], "color": "#677583" },
+    { "shape": "box", "size": [10, 5, 4], "pos": [0, 19.5, 0], "color": "#c87cff", "mat": "glow" }
+  ]
+}

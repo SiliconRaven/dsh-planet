@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星球 · 赛博朋克楼</title>
+<link rel="icon" href="data:,">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #e9e6df; color: #23272f; font: 14px/1.4 "Microsoft YaHei", system-ui, sans-serif; }
+main { max-width: 1900px; margin: auto; }
+header { background: #1d1b2b; color: #f1eef8; padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
+h1 { margin: 0; font-size: 20px; margin-right: auto; }
+header label { font-size: 13px; display: flex; gap: 6px; align-items: center; }
+header select { font: inherit; padding: 3px 8px; }
+/* one canvas under a grid of the same cells: each cell's caption sits at the bottom of its viewport */
+#grid { position: relative; display: grid; grid-template-columns: repeat(var(--cols, 5), minmax(0, 1fr)); background: #e4e1d9; }
+#grid canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+figure { position: relative; margin: 0; min-width: 0; aspect-ratio: var(--ratio, 360 / 540); display: flex; align-items: flex-end; border-left: 1px solid #cfcbc1; border-bottom: 1px solid #cfcbc1; }
+figcaption { padding: 2px 9px 9px; text-shadow: 0 0 3px rgba(255, 255, 255, .7); }
+figcaption b { font-size: 14px; } figcaption small { display: block; color: #4f5560; font-size: 11px; margin-top: 2px; }
+body.night #grid { background: #191b2c; color: #eceef6; } body.night figcaption { text-shadow: 0 0 3px #000; } body.night figcaption small { color: #c3c7d3; }
+</style>
+<script type="importmap">{"imports":{"three":"../node_modules/three/build/three.module.js","three/examples/jsm/":"../node_modules/three/examples/jsm/"}}</script>
+</head>
+<body><main>
+<header><h1>赛博朋克楼 · 住宅塔楼、裙楼商铺、地标尖塔</h1>
+<label>视图 <select id="view"><option value="kit">一览</option><option value="city">街区天际线</option></select></label>
+<label>配色 <select id="pal"></select></label>
+<label><input type="checkbox" id="night"> 夜晚</label>
+<label><input type="checkbox" id="far"> 远景模型</label>
+<label><input type="checkbox" id="snow"> 雪原</label>
+</header>
+<div id="grid"></div></main>
+<script type="module" src="./cyber-kit.js"></script></body>
+</html>

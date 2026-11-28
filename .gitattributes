@@ -1,0 +1,5 @@
+# keep LF in the working copy (the sources are written with LF; no CRLF churn on Windows)
+* text=auto eol=lf
+*.glb binary
+*.png binary
+*.jpg binary

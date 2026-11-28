@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星球 · 专长建筑（欧式 / 中世纪 / 和风 / 新中式）</title>
+<link rel="icon" href="data:,">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #eeeae2; color: #242c2b; font: 14px/1.4 "Microsoft YaHei", system-ui, sans-serif; }
+main { max-width: 1900px; margin: auto; }
+header { background: #243330; color: #f4f0e5; padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; }
+h1 { margin: 0; font-size: 20px; margin-right: auto; }
+header label { font-size: 13px; display: flex; gap: 6px; align-items: center; }
+header select { font: inherit; padding: 3px 8px; }
+.legend { font-size: 12px; color: #c9d2cc; flex-basis: 100%; }
+.legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin: 0 4px 0 10px; }
+/* one canvas under a grid of the same cells: each cell's caption sits at the bottom of its viewport */
+#grid { position: relative; display: grid; grid-template-columns: repeat(var(--cols, 6), minmax(0, 1fr)); background: #eae6dc; }
+#grid canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+figure { position: relative; margin: 0; min-width: 0; aspect-ratio: var(--ratio, 420 / 520); display: flex; align-items: flex-end; border-left: 1px solid #d5d1c5; border-bottom: 1px solid #d5d1c5; }
+figcaption { padding: 2px 9px 9px; }
+figcaption b { font-size: 14px; } figcaption small { display: block; color: #5b645f; font-size: 11px; margin-top: 2px; }
+figcaption small.bad { color: #b3322b; font-weight: bold; }
+body.night #grid { background: #30384c; color: #edf0ee; } body.night figcaption small { color: #c4c9ce; }
+</style>
+<script type="importmap">{"imports":{"three":"../node_modules/three/build/three.module.js","three/examples/jsm/":"../node_modules/three/examples/jsm/"}}</script>
+</head>
+<body><main>
+<header><h1>专长建筑 · 各风格自己的 6 栋</h1>
+<label>风格 <select id="look"></select></label>
+<label>配色 <select id="pal"></select></label>
+<label>时间 <select id="night"><option value="0">白天</option><option value="1">夜晚</option></select></label>
+<label>地面 <select id="snow"><option value="0">普通</option><option value="1">雪原</option></select></label>
+<div class="legend">比例：站在工位上的工人和右侧的小人都是 36 mm 高。<i style="background:#d0503a"></i>通用版在人物身高以下的外框（本风格同高度以下不能超出）<i style="background:#9a9a9a"></i>烟囱冒烟的位置</div>
+</header>
+<div id="grid"></div></main>
+<script type="module" src="./works-village.js"></script></body>
+</html>

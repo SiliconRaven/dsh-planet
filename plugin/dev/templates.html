@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星球 · 街区模板查看器</title>
+<link rel="icon" href="data:,">
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #141926; color: #eef1f7; font: 13px/1.4 "Microsoft YaHei", system-ui, sans-serif; }
+#bar {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+  background: rgba(24, 28, 40, 0.92); backdrop-filter: blur(8px);
+  border-bottom: 1px solid rgba(255,255,255,0.1);
+  padding: 8px 14px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center;
+}
+#bar h1 { margin: 0; font-size: 15px; font-weight: 700; color: #f6e7c8; margin-right: 6px; }
+#bar label { display: flex; align-items: center; gap: 5px; font-size: 12px; color: #cfd5e3; }
+#bar select, #bar input[type="number"] {
+  background: #232a3c; color: #f3f6fc; border: 1px solid rgba(255,255,255,0.18);
+  border-radius: 5px; padding: 3px 7px; font: inherit;
+}
+#bar input[type="number"] { width: 72px; }
+#bar button {
+  background: #3b63b8; color: #fff; border: 0; border-radius: 5px;
+  padding: 4px 10px; font: inherit; cursor: pointer;
+}
+#bar button:hover { background: #4c78d6; }
+#stage { position: fixed; inset: 44px 0 0 0; }
+#stage canvas { display: block; width: 100%; height: 100%; }
+#labels { position: fixed; inset: 44px 0 0 0; pointer-events: none; overflow: hidden; z-index: 5; }
+.ph-tag {
+  position: absolute; transform: translate(-50%, -100%);
+  background: rgba(20, 22, 32, 0.86); color: #ffd48a; border: 1px solid #f2a854;
+  padding: 2px 6px; border-radius: 4px; font: 11px/1.25 ui-monospace, Consolas, monospace;
+  white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,0.45);
+}
+#info {
+  position: fixed; left: 12px; bottom: 12px; z-index: 8;
+  background: rgba(18, 22, 34, 0.84); border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 8px; padding: 8px 12px; font-size: 12px; max-width: 440px;
+  color: #dce2ee; pointer-events: none;
+}
+#info b { color: #ffe0a3; }
+#info .meta { color: #9aa5bc; font-size: 11px; margin-top: 3px; }
+body.clean #bar, body.clean #info { display: none; }
+body.clean #stage, body.clean #labels { inset: 0; }
+</style>
+<script type="importmap">{"imports":{"three":"../node_modules/three/build/three.module.js","three/examples/jsm/":"../node_modules/three/examples/jsm/"}}</script>
+</head>
+<body>
+<header id="bar">
+  <h1>街区模板查看器</h1>
+  <label>模式
+    <select id="view">
+      <option value="island">整岛</option>
+      <option value="block">单个模板</option>
+    </select>
+  </label>
+  <label>风格
+    <select id="look">
+      <option value="medieval">中世纪 (medieval)</option>
+      <option value="outpost">工业前哨 (outpost)</option>
+      <option value="steampunk">蒸汽工坊 (steampunk)</option>
+    </select>
+  </label>
+  <label id="skWrap">骨架 <select id="skeleton"></select></label>
+  <label id="tplWrap" style="display:none">模板 <select id="template"></select></label>
+  <label>等级
+    <select id="level">
+      <option value="1">1 级</option>
+      <option value="2">2 级</option>
+      <option value="3">3 级</option>
+      <option value="4">4 级</option>
+      <option value="5">5 级</option>
+      <option value="6">6 级</option>
+    </select>
+  </label>
+  <label>种子 <input id="seed" type="number" min="0" max="999999" value="42"></label>
+  <button id="randSeed" type="button">换种子</button>
+  <label><input type="checkbox" id="night"> 夜晚</label>
+  <label><input type="checkbox" id="bloom" checked> 泛光</label>
+</header>
+<div id="stage"></div>
+<div id="labels"></div>
+<div id="info"></div>
+<script type="module" src="./templates.js"></script>
+</body>
+</html>

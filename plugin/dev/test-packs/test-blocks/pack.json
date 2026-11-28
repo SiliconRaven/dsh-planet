@@ -1,0 +1,59 @@
+{
+  "id": "test-blocks",
+  "name": "积木人（测试）",
+  "kind": "parts",
+  "rig": "chibi-rig-1",
+  "model": "model.glb",
+  "parts": {
+    "torso": "torso",
+    "head": "head",
+    "hair": "hair",
+    "hairBack": "hair_back",
+    "eyes": "eyes",
+    "arm": "arm",
+    "armUpper": "arm_upper",
+    "armLower": "arm_lower",
+    "hand": "hand",
+    "leg": "leg",
+    "tail": "tail"
+  },
+  "dims": {
+    "EYE_Y": 8.6,
+    "EYE_Z": 7.75
+  },
+  "seat": [
+    [
+      0,
+      -3.2,
+      0
+    ],
+    [
+      7.4,
+      -3.2,
+      0
+    ]
+  ],
+  "bodyRadius": 9,
+  "tint": {
+    "parts": [
+      "torso"
+    ],
+    "palette": [
+      "#7FB7FF",
+      "#FF9FB2",
+      "#9BE3A6",
+      "#FFD36E",
+      "#C7A6FF",
+      "#7FE0D8"
+    ]
+  },
+  "look": {
+    "shading": "toon",
+    "outline": {
+      "color": "#15132A",
+      "width": 0.45
+    },
+    "shadow": "#9496CC"
+  },
+  "preview": "preview.png"
+}

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星球 · 交通图鉴</title><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box} :root{color-scheme:light;--paper:#f4f1e9;--surface:#eae6dc;--text:#253632;--sub:#53615c;--line:#c5cbc2;--accent:#a34627}
+:root.night{color-scheme:dark;--paper:#202a3b;--surface:#30384c;--text:#ecf1ef;--sub:#bdc8d4;--line:#465166;--accent:#ffb697}
+body{margin:0;background:var(--paper);color:var(--text);font:15px/1.5 "Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1510px;margin:auto;padding:26px clamp(16px,3.5vw,58px) 32px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:2px solid var(--text);padding-bottom:16px}
+h1,h2,p{margin:0}h1{font-size:clamp(26px,3vw,40px);line-height:1.25;letter-spacing:.04em}
+header p,small{font-size:13px;color:var(--sub)}header p{margin-top:4px}
+nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}nav a,select{border:1px solid var(--line);background:var(--surface);color:var(--text);padding:6px 10px;border-radius:4px;font:inherit;font-size:14px}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}a:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.collection{padding-top:13px}.collection h2{font-size:18px;margin-bottom:7px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+article{min-width:0;background:var(--paper);border:1px solid var(--line)}.tile{display:block;color:inherit;height:100%}.tile:hover{color:var(--accent)}
+.tile img{display:block;width:100%;aspect-ratio:2/1;object-fit:contain;background:var(--surface)}.label{display:flex;align-items:baseline;justify-content:space-between;gap:5px;padding:7px 10px 9px}.label b{font-size:15px}.label small{white-space:nowrap;font-size:11px;font-variant-numeric:tabular-nums}
+.single{max-width:1150px}.single .grid{grid-template-columns:minmax(0,1fr)}.single .tile img{aspect-ratio:1.75}.single .label{padding:10px 18px}.single .label b{font-size:20px}
+@media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.label{align-items:flex-start;flex-direction:column}}
+@media(max-width:430px){main{padding:14px 10px}.label b{font-size:14px}.single header nav{gap:4px}}
+</style>
+<script type="importmap">{"imports":{"three":"../node_modules/three/build/three.module.js","three/examples/jsm/":"../node_modules/three/examples/jsm/"}}</script>
+</head>
+<body><main><header><div><h1>交通图鉴</h1><p>人物身高 36 毫米 · 模型尺寸为宽 × 高 × 长</p></div><nav aria-label="模型显示设置"></nav></header><div id="sheet"></div></main>
+<script type="module" src="./vehicles.js"></script></body>
+</html>

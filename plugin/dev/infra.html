@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星球 · 升级设施图鉴</title><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box} :root{color-scheme:light;--paper:#f4f1e9;--surface:#eae6dc;--text:#253632;--sub:#53615c;--line:#c5cbc2;--accent:#a34627;--warn:#b5462f}
+:root.night{color-scheme:dark;--paper:#202a3b;--surface:#30384c;--text:#ecf1ef;--sub:#bdc8d4;--line:#465166;--accent:#ffb697;--warn:#ff9c84}
+body{margin:0;background:var(--paper);color:var(--text);font:15px/1.5 "Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1510px;margin:auto;padding:22px clamp(16px,3vw,48px) 30px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:2px solid var(--text);padding-bottom:14px}
+h1,p{margin:0}h1{font-size:clamp(24px,2.6vw,34px);line-height:1.25;letter-spacing:.04em}
+header p,small{font-size:13px;color:var(--sub)}header p{margin-top:4px}
+nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}nav a,select{border:1px solid var(--line);background:var(--surface);color:var(--text);padding:6px 10px;border-radius:4px;font:inherit;font-size:14px}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}a:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin-top:14px}
+article{min-width:0;background:var(--paper);border:1px solid var(--line)}
+article img{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;background:var(--surface)}
+.label{display:flex;align-items:baseline;justify-content:space-between;gap:6px;padding:6px 10px 8px}.label b{font-size:15px}
+.label small{white-space:nowrap;font-size:11px;font-variant-numeric:tabular-nums;text-align:right}
+.tag{font-size:11px;padding:0 5px;border-radius:3px;border:1px solid var(--line);color:var(--sub);margin-left:6px;font-weight:400}
+.tag.warn{color:var(--warn);border-color:var(--warn)}
+.none{display:flex;align-items:center;justify-content:center;aspect-ratio:4/3;background:var(--surface);color:var(--sub);font-size:14px}
+@media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.label{flex-direction:column;align-items:flex-start}}
+</style>
+<script type="importmap">{"imports":{"three":"../node_modules/three/build/three.module.js","three/examples/jsm/":"../node_modules/three/examples/jsm/"}}</script>
+</head>
+<body><main><header><div><h1>升级设施图鉴</h1><p>岛屿升级解锁的 12 种设施 · 人物身高 36 毫米 · 宽 × 深 × 高（毫米）· 三角形 近模 / 远模</p></div><nav aria-label="显示设置"></nav></header><div class="grid" id="sheet"></div></main>
+<script type="module" src="./infra.js"></script></body>
+</html>

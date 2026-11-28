@@ -1,0 +1,375 @@
+{
+ "id": "maid",
+ "name": "女仆",
+ "kind": "anims",
+ "rig": "chibi-rig-1",
+ "note": "Tuned on the whale maid (long skirt, big hair). Seated poses fold the legs under the skirt; read/type keep the face visible; panic flaps the arms at the sides instead of clutching the head (hands at the head disappear into big hair). Other joints and poses come from the default set. M3a: code, radio and stargaze (sitting at the desk, by the radio, looking at the stars) fold the legs the same way; their hands come from the default poses (ground-referenced at the stations).",
+ "poses": {
+  "stand": {
+   "loop": true,
+   "duration": 3.6,
+   "keys": [
+    {
+     "t": 0,
+     "F": {
+      "LX": 1.7,
+      "LY": 2.9,
+      "LZ": 6.9,
+      "RX": -1.7,
+      "RY": 2.6,
+      "RZ": 7,
+      "EL": 0.25,
+      "ER": 0.25
+     }
+    },
+    {
+     "t": 1.8,
+     "F": {
+      "LY": 3.2,
+      "RY": 2.9
+     }
+    }
+   ]
+  },
+  "sit": {
+   "loop": true,
+   "duration": 1,
+   "keys": [
+    {
+     "t": 0,
+     "F": {
+      "LLP": -1,
+      "RLP": -1,
+      "LLY": -0.75,
+      "RLY": -0.75,
+      "LLS": 0,
+      "RLS": 0,
+      "LX": 1.9,
+      "LY": -0.6,
+      "LZ": 8.4,
+      "RX": -1.9,
+      "RY": -0.6,
+      "RZ": 8.4
+     }
+    }
+   ]
+  },
+  "sleep": {
+   "loop": true,
+   "duration": 1,
+   "keys": [
+    {
+     "t": 0,
+     "F": {
+      "LLP": -1,
+      "RLP": -1,
+      "LLY": -0.75,
+      "RLY": -0.75,
+      "LLS": 0,
+      "RLS": 0,
+      "LX": 2.6,
+      "LY": -1.4,
+      "LZ": 7.6,
+      "RX": -2.6,
+      "RY": -1.2,
+      "RZ": 7.8,
+      "HR": 0.22
+     }
+    }
+   ]
+  },
+  "read": {
+   "loop": true,
+   "duration": 4.6,
+   "keys": [
+    {
+     "t": 0,
+     "F": {
+      "LLP": -1,
+      "RLP": -1,
+      "LLY": -0.75,
+      "RLY": -0.75,
+      "LLS": 0,
+      "RLS": 0,
+      "LX": 4.7,
+      "LY": 7,
+      "LZ": 9.8,
+      "RX": -4.7,
+      "RY": 7,
+      "RZ": 9.8,
+      "GX": 0,
+      "GY": -1.4,
+      "QX": 0.6,
+      "HP": 0.13,
+      "GZ": 1.5,
+      "LEAN": 0
+     }
+    },
+    {
+     "t": 1.6,
+     "F": {
+      "HP": 0.17
+     }
+    },
+    {
+     "t": 3.2,
+     "F": {
+      "HP": 0.12,
+      "RX": -4.7,
+      "RY": 7,
+      "RZ": 9.8,
+      "GX": 0,
+      "GY": -1.4
+     }
+    },
+    {
+     "t": 3.55,
+     "F": {
+      "RX": 0.6,
+      "RY": 9.6,
+      "RZ": 10.4,
+      "GX": 2.35,
+      "GY": -2.4
+     }
+    },
+    {
+     "t": 3.85,
+     "F": {
+      "RX": 0.6,
+      "RY": 9.6,
+      "RZ": 10.4,
+      "GX": 2.35,
+      "GY": -2.4,
+      "HP": 0.08
+     }
+    },
+    {
+     "t": 4.2,
+     "F": {
+      "RX": -4.7,
+      "RY": 7,
+      "RZ": 9.8,
+      "GX": 0,
+      "GY": -1.4
+     }
+    }
+   ]
+  },
+  "type": {
+   "loop": true,
+   "duration": 2.7,
+   "keys": [
+    {
+     "t": 0,
+     "F": {
+      "LLP": -1,
+      "RLP": -1,
+      "LLY": -0.75,
+      "RLY": -0.75,
+      "LLS": 0,
+      "RLS": 0,
+      "HP": -0.02
+     }
+    },
+    {
+     "t": 1,
+     "F": {
+      "HP": 0.03
+     }
+    },
+    {
+     "t": 2,
+     "F": {
+      "HP": -0.05
+     }
+    }
+   ]
+  },
+  "fish": {
+   "loop": true,
+   "duration": 1,
+   "keys": [
+    {
+     "t": 0,
+     "F": {
+      "LLP": -1,
+      "RLP": -1,
+      "LLY": -0.75,
+      "RLY": -0.75,
+      "LLS": 0,
+      "RLS": 0
+     }
+    }
+   ]
+  },
+  "panic": {
+   "loop": true,
+   "duration": 0.34,
+   "keys": [
+    {
+     "t": 0,
+     "F": {
+      "LX": 12.6,
+      "LY": 7,
+      "LZ": 3.2,
+      "RX": -12.6,
+      "RY": 7,
+      "RZ": 3.2,
+      "EL": 0,
+      "ER": 0,
+      "BR": 0
+     }
+    },
+    {
+     "t": 0.043,
+     "F": {
+      "LX": 13.024,
+      "LY": 10.536,
+      "LZ": 3.2,
+      "RX": -12.176,
+      "RY": 3.464,
+      "RZ": 3.2,
+      "EL": 0,
+      "ER": 0,
+      "BR": 0.021
+     }
+    },
+    {
+     "t": 0.085,
+     "F": {
+      "LX": 13.2,
+      "LY": 12,
+      "LZ": 3.2,
+      "RX": -12,
+      "RY": 2,
+      "RZ": 3.2,
+      "EL": 0,
+      "ER": 0,
+      "BR": 0.03
+     }
+    },
+    {
+     "t": 0.128,
+     "F": {
+      "LX": 13.024,
+      "LY": 10.536,
+      "LZ": 3.2,
+      "RX": -12.176,
+      "RY": 3.464,
+      "RZ": 3.2,
+      "EL": 0,
+      "ER": 0,
+      "BR": 0.021
+     }
+    },
+    {
+     "t": 0.17,
+     "F": {
+      "LX": 12.6,
+      "LY": 7,
+      "LZ": 3.2,
+      "RX": -12.6,
+      "RY": 7,
+      "RZ": 3.2,
+      "EL": 0,
+      "ER": 0,
+      "BR": 0
+     }
+    },
+    {
+     "t": 0.213,
+     "F": {
+      "LX": 12.176,
+      "LY": 3.464,
+      "LZ": 3.2,
+      "RX": -13.024,
+      "RY": 10.536,
+      "RZ": 3.2,
+      "EL": 0,
+      "ER": 0,
+      "BR": -0.021
+     }
+    },
+    {
+     "t": 0.255,
+     "F": {
+      "LX": 12,
+      "LY": 2,
+      "LZ": 3.2,
+      "RX": -13.2,
+      "RY": 12,
+      "RZ": 3.2,
+      "EL": 0,
+      "ER": 0,
+      "BR": -0.03
+     }
+    },
+    {
+     "t": 0.298,
+     "F": {
+      "LX": 12.176,
+      "LY": 3.464,
+      "LZ": 3.2,
+      "RX": -13.024,
+      "RY": 10.536,
+      "RZ": 3.2,
+      "EL": 0,
+      "ER": 0,
+      "BR": -0.021
+     }
+    }
+   ]
+  },
+  "code": {
+   "loop": true,
+   "duration": 1,
+   "keys": [
+    {
+     "t": 0,
+     "F": {
+      "LLP": -1,
+      "RLP": -1,
+      "LLY": -0.75,
+      "RLY": -0.75,
+      "LLS": 0,
+      "RLS": 0
+     }
+    }
+   ]
+  },
+  "radio": {
+   "loop": true,
+   "duration": 1,
+   "keys": [
+    {
+     "t": 0,
+     "F": {
+      "LLP": -1,
+      "RLP": -1,
+      "LLY": -0.75,
+      "RLY": -0.75,
+      "LLS": 0,
+      "RLS": 0
+     }
+    }
+   ]
+  },
+  "stargaze": {
+   "loop": true,
+   "duration": 1,
+   "keys": [
+    {
+     "t": 0,
+     "F": {
+      "LLP": -1,
+      "RLP": -1,
+      "LLY": -0.75,
+      "RLY": -0.75,
+      "LLS": 0,
+      "RLS": 0
+     }
+    }
+   ]
+  }
+ }
+}

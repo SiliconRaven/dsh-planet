@@ -1,0 +1,101 @@
+{
+  "id": "whale-maid",
+  "name": "鲸鱼女仆",
+  "kind": "parts",
+  "rig": "chibi-rig-1",
+  "model": "model.glb",
+  "parts": {
+    "torso": "torso",
+    "head": "head",
+    "hair": "hair",
+    "hairBack": "hair_back",
+    "eyes": "eyes",
+    "arm": "arm",
+    "armUpper": "arm_upper",
+    "armLower": "arm_lower",
+    "hand": "hand",
+    "leg": "leg",
+    "tail": "tail"
+  },
+  "dims": {
+    "HIP_X": 3.09,
+    "NECK": 11.23,
+    "SHOULDER_X": 3.82,
+    "SHOULDER_Y": 9.1,
+    "TORSO_BOTTOM": -7.88,
+    "HEAD_CY": 11.03,
+    "EYE_Y": 6.21,
+    "EYE_Z": 6.89,
+    "HEAD_TOP": 23.63,
+    "HAT_TOP": 25.23,
+    "SHOE": [
+      0.09,
+      -10.27,
+      1.24
+    ],
+    "SHOE_R": [
+      2.31,
+      1.61,
+      3.47
+    ]
+  },
+  "seat": [
+    [
+      0.0,
+      -7.88,
+      0.0
+    ],
+    [
+      0.01,
+      -6.89,
+      9.92
+    ],
+    [
+      8.33,
+      -7.09,
+      7.07
+    ],
+    [
+      11.93,
+      -6.91,
+      -0.41
+    ],
+    [
+      10.33,
+      -6.92,
+      -5.24
+    ],
+    [
+      0.02,
+      -6.92,
+      -10.28
+    ],
+    [
+      -8.56,
+      -7.09,
+      -7.25
+    ],
+    [
+      -11.93,
+      -6.92,
+      -0.45
+    ],
+    [
+      -8.36,
+      -7.09,
+      7.04
+    ]
+  ],
+  "bodyRadius": 11.9,
+  "tint": null,
+  "look": {
+    "shading": "toon",
+    "outline": {
+      "color": "#15132A",
+      "width": 0.35
+    },
+    "shadow": "#9496CC"
+  },
+  "preview": "preview.png",
+  "scale": 0.75
+}

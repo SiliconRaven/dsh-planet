@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>dsh-planet · pack viewer</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg: #bfc6d1; --panel: rgba(21, 19, 42, .78); --text: #eef1fa; --muted: #a9b1c7; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden;
+    font: 12px/1.4 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; }
+  #stage { position: fixed; inset: 0; }
+  #stage canvas { display: block; width: 100%; height: 100%; outline: none; }
+  #hud { position: fixed; left: 8px; bottom: 8px; padding: 6px 9px; border-radius: 8px; background: var(--panel);
+    font: 11px/1.45 ui-monospace, Consolas, monospace; white-space: pre; pointer-events: none; }
+  #hud:empty { display: none; }
+  #title { position: fixed; left: 10px; top: 8px; font-weight: 700; font-size: 13px; color: #15132a; opacity: .8; pointer-events: none; }
+  #title small { font-weight: 500; margin-left: 6px; opacity: .75; }
+  body.clean #hud, body.clean #title { display: none; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "../node_modules/three/build/three.module.js",
+    "three/examples/jsm/": "../node_modules/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="title">pack viewer <small id="sub"></small></div>
+<div id="hud"></div>
+<script type="module" src="./pack-viewer.js"></script>
+</body>
+</html>

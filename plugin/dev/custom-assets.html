@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星球 · 自定义模型棚拍</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme:light; --page:#eeeae2; --paper:#f5f1e8; --ink:#243330; --sub:#59655d; --rule:#c9c6b8; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--page); color:var(--ink); font:14px/1.45 "Microsoft YaHei","PingFang SC",system-ui,sans-serif; }
+  main { max-width:1460px; margin:auto; }
+  header { display:flex; justify-content:space-between; align-items:baseline; gap:12px; padding:16px 23px; background:#263631; color:#f4f1e5; }
+  h1 { font-size:25px; margin:0; font-weight:650; }
+  header a { font-size:13px; color:inherit; }
+  #sheet { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1px; background:var(--rule); border:1px solid var(--rule); }
+  article { min-width:0; background:var(--paper); }
+  .stage { background:#eae6dc; }
+  .stage img { display:block; width:100%; height:auto; }
+  .caption { padding:13px 17px 14px; border-top:1px solid var(--rule); }
+  .title { display:flex; justify-content:space-between; gap:7px; align-items:center; }
+  h2 { margin:0; font-size:17px; font-weight:660; }
+  h2 a { color:inherit; text-decoration:none; }
+  h2 a:hover { text-decoration:underline; }
+  .quality { display:inline-flex; gap:6px; align-items:center; white-space:nowrap; color:#365e4c; font-size:12px; }
+  .quality::before { content:""; height:7px; width:7px; border-radius:50%; background:#59816a; }
+  [data-quality="bounds"] .quality,[data-quality="simplified"] .quality { color:#835c24; }
+  [data-quality="bounds"] .quality::before,[data-quality="simplified"] .quality::before { background:#b48130; }
+  [data-quality="placeholder"] .quality { color:#934c43; }
+  [data-quality="placeholder"] .quality::before { background:#ae6155; }
+  .source { margin:4px 0 10px; color:var(--sub); font-size:12px; }
+  dl { display:flex; flex-wrap:wrap; column-gap:20px; row-gap:5px; margin:0; }
+  dl div { display:flex; align-items:baseline; gap:6px; }
+  dt { font-size:11px; color:var(--sub); }
+  dd { margin:0; font-size:12px; color:#283c35; font-variant-numeric:tabular-nums; }
+  .error { margin:7px 0 0; color:#853c34; overflow-wrap:anywhere; font-size:12px; }
+  #notice { padding:0 19px; }
+  .single { max-width:960px; }
+  .single #sheet { grid-template-columns:minmax(0,1fr); }
+  .single h2 { font-size:21px; }
+  .single .caption { padding:14px 20px 17px; }
+  @media (max-width:930px) { #sheet { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media (max-width:610px) { #sheet { grid-template-columns:minmax(0,1fr); } header { padding:13px 15px; } h1 { font-size:21px; } }
+</style>
+<script type="importmap">{"imports":{"three":"../node_modules/three/build/three.module.js","three/examples/jsm/":"../node_modules/three/examples/jsm/","three/addons/":"../node_modules/three/examples/jsm/"}}</script>
+</head>
+<body>
+<main>
+  <header><h1>自定义模型棚拍</h1><a href="?" id="all" hidden>查看全部模型</a></header>
+  <div id="sheet"></div><p role="status" id="notice">正在读取模型…</p>
+</main>
+<script type="module" src="./custom-assets.js"></script>
+</body>
+</html>
