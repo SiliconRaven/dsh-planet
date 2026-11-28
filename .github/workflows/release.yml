@@ -1,0 +1,167 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (defaults to v<plugin/package.json version>)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, test, and publish release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: plugin/package-lock.json
+
+      - name: Resolve version and validate tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="$(node -p "require('./plugin/package.json').version")"
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not read version from plugin/package.json" >&2
+            exit 1
+          fi
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+            if [ "$TAG" != "v${VERSION}" ]; then
+              echo "::error::Git tag '${TAG}' does not match plugin/package.json version 'v${VERSION}'." >&2
+              exit 1
+            fi
+          else
+            TAG="${INPUT_TAG:-v${VERSION}}"
+            if [ "$TAG" != "v${VERSION}" ]; then
+              echo "::error::Requested tag '${TAG}' does not match plugin/package.json version 'v${VERSION}'." >&2
+              exit 1
+            fi
+          fi
+
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "Releasing dsh-planet ${TAG} (package version ${VERSION})"
+
+      - name: Install dependencies
+        working-directory: plugin
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Build release bundles
+        working-directory: plugin
+        run: npm run release
+
+      - name: Run full test suite
+        working-directory: plugin
+        run: npm test
+
+      - name: Pack tarball and generate checksums
+        working-directory: plugin
+        run: |
+          mkdir -p ../release-assets
+          npm pack --pack-destination ../release-assets
+          TARBALL="../release-assets/dsh-planet-${VERSION}.tgz"
+          if [ ! -f "$TARBALL" ]; then
+            echo "::error::Expected packed tarball not found at ${TARBALL}" >&2
+            exit 1
+          fi
+          cp "$TARBALL" ../release-assets/dsh-planet.tgz
+          cd ../release-assets
+          sha256sum "dsh-planet-${VERSION}.tgz" dsh-planet.tgz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const version = process.env.VERSION;
+          const tag = process.env.TAG;
+          const repo = process.env.REPO;
+          const changelog = fs.readFileSync('plugin/CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
+
+          const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const headingRe = new RegExp(`^##\\s+v?${escaped}(?:\\s.*)?$`, 'm');
+          const match = headingRe.exec(changelog);
+          let body = '';
+          if (match) {
+            const after = changelog.slice(match.index + match[0].length);
+            const nextHeading = after.search(/\n##\s+/);
+            body = (nextHeading === -1 ? after : after.slice(0, nextHeading)).trim();
+          }
+          if (!body) {
+            body = `Release ${tag} of **dsh-planet**.`;
+          }
+
+          const notes = [
+            body,
+            '',
+            '---',
+            '',
+            '### 安装 / Install',
+            '',
+            `- **npm / DSH 插件市场**：\`dsh-planet@${version}\``,
+            `- **当前版本离线包（.tgz）**：https://github.com/${repo}/releases/download/${tag}/dsh-planet-${version}.tgz`,
+            `- **最新版本固定链接（.tgz）**：https://github.com/${repo}/releases/latest/download/dsh-planet.tgz`,
+            '',
+            '附带 `SHA256SUMS.txt` 可用于校验下载文件完整性。',
+            '',
+          ].join('\n');
+
+          fs.writeFileSync('release-notes.md', notes, 'utf8');
+          EOF
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "release-assets/dsh-planet-${VERSION}.tgz" \
+              "release-assets/dsh-planet.tgz" \
+              "release-assets/SHA256SUMS.txt" \
+              --clobber
+            if [[ "$TAG" == *-* ]]; then
+              gh release edit "$TAG" --title "dsh-planet ${TAG}" --notes-file release-notes.md --prerelease=true
+            else
+              gh release edit "$TAG" --title "dsh-planet ${TAG}" --notes-file release-notes.md --prerelease=false
+            fi
+          else
+            CREATE_ARGS=(
+              "$TAG"
+              "release-assets/dsh-planet-${VERSION}.tgz"
+              "release-assets/dsh-planet.tgz"
+              "release-assets/SHA256SUMS.txt"
+              --title "dsh-planet ${TAG}"
+              --notes-file release-notes.md
+              --target "$GITHUB_SHA"
+            )
+            if [[ "$TAG" == *-* ]]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi
