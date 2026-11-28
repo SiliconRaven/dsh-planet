@@ -119,7 +119,51 @@ function sampleLots(L, plaza, step) {
   return free;
 }
 
-function semanticAnchorsOf(L, plaza, dock, roads) {
+function pointRoadClear(x, z, roads, pad = 0.012) {
+  for (const st of roads) {
+    if (!st?.pts || st.pts.length < 2) continue;
+    if (polyDist(x, z, st.pts) < (st.w ?? 0.03) / 2 + pad) return false;
+  }
+  return true;
+}
+
+const BUILDABLE_ANCHOR_ZONES = new Set(["core", "commercial", "residential", "waterfront"]);
+
+function zoneUsabilityOf(L, roads) {
+  const stats = new Map();
+  const byAt = L.anchorsByAt ?? L.plan?.anchorsByAt ?? null;
+  for (const z of BUILDABLE_ANCHOR_ZONES) {
+    let buildableLots = 0;
+    let firstClearLot = null;
+    for (const lot of L.plan?.lots ?? []) {
+      if (!lot || lot.zone !== z || lot.use === "extra" || lot.pass1Void) continue;
+      if (!(finite(lot.w) && finite(lot.d) && lot.w > 0 && lot.d > 0)) continue;
+      if (!pointRoadClear(lot.x, lot.z, roads, 0.002)) continue;
+      buildableLots++;
+      if (!firstClearLot && (!L.inside || L.inside(lot.x, lot.z, 0.006))) firstClearLot = [lot.x, lot.z];
+    }
+    let clearAnchorSpot = null;
+    for (const s of Array.isArray(byAt?.[z]) ? byAt[z] : []) {
+      if (!finite(s?.x) || !finite(s?.z)) continue;
+      if (L.inside && !L.inside(s.x, s.z, 0.006)) continue;
+      if (pointRoadClear(s.x, s.z, roads, 0.012)) {
+        clearAnchorSpot = [s.x, s.z];
+        break;
+      }
+    }
+    if (!clearAnchorSpot && firstClearLot && pointRoadClear(firstClearLot[0], firstClearLot[1], roads, 0.010)) {
+      clearAnchorSpot = firstClearLot;
+    }
+    stats.set(z, {
+      buildableLots,
+      clearAnchorSpot,
+      unusable: buildableLots === 0 || !clearAnchorSpot,
+    });
+  }
+  return stats;
+}
+
+function semanticAnchorsOf(L, plaza, dock, roads, zoneStats) {
   const byAt = L.anchorsByAt ?? L.plan?.anchorsByAt ?? null;
   const fromPlan = (atId, fallback) => {
     const list = byAt?.[atId];
@@ -128,10 +172,14 @@ function semanticAnchorsOf(L, plaza, dock, roads) {
     }
     return fallback;
   };
+  const zoneAnchorPos = (zId, desc) => {
+    const st = zoneStats?.get(zId);
+    if (st?.unusable) return [zId, null, `${desc} (无可用地块，请勿放锚点)`];
+    return [zId, st?.clearAnchorSpot ?? fromPlan(zId, [0, 0]), desc];
+  };
   const radius = L.rN ?? L.r ?? 0.2;
   const axisA = Number.isFinite(L.plan?.axis?.a) ? L.plan.axis.a : 0;
   const ux = Math.cos(axisA), uz = Math.sin(axisA);
-  const px = -uz, pz = ux;
   const pCenter = [plaza?.x ?? 0, plaza?.z ?? 0];
   const pR = Math.max(plaza?.r ?? radius * 0.16, radius * 0.15);
   const clampIn = (angle, frac) => {
@@ -155,10 +203,10 @@ function semanticAnchorsOf(L, plaza, dock, roads) {
   return [
     ["plaza.center", fromPlan("plaza.center", pCenter), "中心广场原点"],
     ["plaza.ring", fromPlan("plaza.ring", [pCenter[0] + ux * (pR + 0.018), pCenter[1] + uz * (pR + 0.018)]), `广场外环（约半径 ${coord(pR + 0.018)}）`],
-    ["core", fromPlan("core", [pCenter[0] + ux * radius * 0.28, pCenter[1] + uz * radius * 0.28]), "内圈核心区"],
-    ["commercial", fromPlan("commercial", [pCenter[0] + px * radius * 0.45, pCenter[1] + pz * radius * 0.45]), "中圈商业街区"],
-    ["residential", fromPlan("residential", [pCenter[0] - px * radius * 0.52, pCenter[1] - pz * radius * 0.52]), "中圈住宅区"],
-    ["waterfront", fromPlan("waterfront", clampIn(dockA + 0.45, 0.8)), "临海滨水带"],
+    zoneAnchorPos("core", "内圈核心区"),
+    zoneAnchorPos("commercial", "中圈商业街区"),
+    zoneAnchorPos("residential", "中圈住宅区"),
+    zoneAnchorPos("waterfront", "临海滨水带"),
     ["coast.tip", fromPlan("coast.tip", clampIn(tipA, 0.86)), `最远岬角方向 ${Math.round(((tipA * 180) / Math.PI + 360) % 360)}°`],
     ["dock.side", fromPlan("dock.side", [dockMid[0] - Math.sin(dockA) * 0.025, dockMid[1] + Math.cos(dockA) * 0.025]), "码头岸侧"],
     ["road.main", fromPlan("road.main", roadMid), "主街沿线"],
@@ -175,7 +223,7 @@ function formatPoolEntry(entry) {
   return "";
 }
 
-function zoneLinesOf(L, blueprint) {
+function zoneLinesOf(L, blueprint, zoneStats) {
   const radius = L.rN ?? L.r ?? 0.2;
   const lotZones = new Map();
   const lotDims = new Map();
@@ -213,6 +261,9 @@ function zoneLinesOf(L, blueprint) {
       parts.push(minW === maxW && minD === maxD
         ? `地块 约 ${avgW}×${avgD}mm`
         : `地块 约 ${avgW}×${avgD}mm（范围 ${minW}–${maxW} × ${minD}–${maxD}mm）`);
+    }
+    if (zoneStats?.get(z)?.unusable) {
+      parts.push("(无可用地块，请勿放锚点)");
     }
     if (cfg && typeof cfg === "object") {
       if (Number.isFinite(cfg.share)) parts.push(`配比 ${Math.round(cfg.share * 100)}%`);
@@ -279,6 +330,7 @@ export function formatIslandMap(L, { assets, blueprint } = {}) {
   const reach = L.shape?.islets?.length ? L.shape.reach : 0;
   const step = Math.ceil((Math.max(radius, L.shape?.maxEdge ?? 0, L.dock?.to ?? 0, reach ?? 0) * 1.04 / MID) * 1e4) / 1e4;
   const roads = roadsOf(L), plaza = plazaOf(L), dock = dockOf(L), groups = spotsOf(L);
+  const zoneStats = zoneUsabilityOf(L, roads);
   const assetById = new Map((Array.isArray(assets) ? assets : []).filter((a) => a?.id).map((a) => [a.id, a]));
   const occupied = collectBuildings(L, { assets, blueprint })
     .filter(validFootprint)
@@ -291,9 +343,13 @@ export function formatIslandMap(L, { assets, blueprint } = {}) {
   const plan = L.plan?.kind;
   const shape = L.shape?.silhouette;
   const coast = L.coastKind;
+  const islandRadiusMm = Math.max(1, Math.round(radius * 1000));
+  const maxBuildingMm = occupied.reduce((mx, b) => Math.max(mx, Math.round((finite(b.actualH) ? b.actualH : (b.h ?? 0)) * 1000)), 0);
+  const maxHeightRatio = (maxBuildingMm / islandRadiusMm).toFixed(2);
   const out = [
     "岛屿地图",
     `名义半径 ${coord(radius)}  规划 ${PLAN_NAMES[plan] ?? EXTRA_PLAN_NAMES[plan] ?? plan ?? "无"}  轮廓 ${SHAPE_NAMES[shape] ?? shape ?? "无"}  岸段 ${COAST_NAMES[coast] ?? coast ?? "无"}`,
+    `天际线 最高建筑 ${maxBuildingMm}mm / 岛半径 ${islandRadiusMm}mm（高径比 ${maxHeightRatio}，自制楼建议不超过 1.35）`,
     "岛面坐标 (x,z)，右为 +x，下为 +z，0.001 等于 1 模型毫米。边缘角度由 +x 转向 +z，yaw 弧度由 +z 转向 +x。占地按宽×深。",
     "摆放时给广场、街道和住宅门口留通道。住宅用地不足时，住户会挤在一起。",
     `边缘半径（每 30°） ${edges.join("  ")}`,
@@ -325,10 +381,12 @@ export function formatIslandMap(L, { assets, blueprint } = {}) {
     out.push(`${name} ${points.length} 处  ${shown.map(point).join("  ")}`);
     for (const [x, z] of shown) spots.add(`${Math.round(z / step) + MID},${Math.round(x / step) + MID}`);
   }
-  out.push(...zoneLinesOf(L, blueprint));
+  out.push(...zoneLinesOf(L, blueprint, zoneStats));
   out.push("语义锚点位置（可用于 anchors[].at）");
-  for (const [atId, pos, desc] of semanticAnchorsOf(L, plaza, dock, roads)) {
-    out.push(`A ${atId}（${ANCHOR_AT_NAMES[atId] ?? atId}）  ${point(pos)}  ${desc}`);
+  for (const [atId, pos, desc] of semanticAnchorsOf(L, plaza, dock, roads, zoneStats)) {
+    out.push(pos
+      ? `A ${atId}（${ANCHOR_AT_NAMES[atId] ?? atId}）  ${point(pos)}  ${desc}`
+      : `A ${atId}（${ANCHOR_AT_NAMES[atId] ?? atId}）  ${desc}`);
   }
   const activeAnchors = effectiveAnchors(blueprint);
   if (activeAnchors.length) {

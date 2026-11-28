@@ -60,6 +60,7 @@ export function draftQuality(snapshot, options = layoutInputs(snapshot), levels 
   const out = [], problems = [], warnings = [];
   const seenWarnings = new Set();
   let modelSummary = [];
+  let islandRadiusMm = 0, maxBuildingMm = 0, maxCustomHeightMm = 0, maxHeightRatio = 0;
   const say = (level, text) => { if (problems.length < MAX_PROBLEMS) problems.push(`${level} 级：${text}`); };
   const blocks = options?.blocks ?? null;
   const assets = snapshot?.assets ?? options?.assets ?? null;
@@ -76,6 +77,10 @@ export function draftQuality(snapshot, options = layoutInputs(snapshot), levels 
       shape: q.shape,
     });
     if (q.modelSummary?.length) modelSummary = q.modelSummary;
+    if (q.islandRadiusMm) islandRadiusMm = q.islandRadiusMm;
+    if (q.maxBuildingMm > maxBuildingMm) maxBuildingMm = q.maxBuildingMm;
+    if (q.maxCustomHeightMm > maxCustomHeightMm) maxCustomHeightMm = q.maxCustomHeightMm;
+    if (q.maxHeightRatio > maxHeightRatio) maxHeightRatio = q.maxHeightRatio;
     if (q.onRoad) {
       const details = q.onRoadDetails.slice(0, 3).join("；");
       say(level, `${q.onRoad} 栋楼压在路上（${details}）`);
@@ -96,5 +101,9 @@ export function draftQuality(snapshot, options = layoutInputs(snapshot), levels 
       say(level, w);
     }
   }
-  return { levels: out, problems, warnings, modelSummary, pass: out.every((l) => l.pass) };
+  return {
+    levels: out, problems, warnings, modelSummary,
+    islandRadiusMm, maxBuildingMm, maxCustomHeightMm, maxHeightRatio,
+    pass: out.every((l) => l.pass),
+  };
 }

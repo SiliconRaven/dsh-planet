@@ -603,8 +603,41 @@ function normalizeBlueprint(key, blueprint, catalog, assetIds, { stored = false,
       }
       return placement;
     });
+    const HOUSE_FLOOR_KEY = /^([1-9]\+?|default)$/;
+    const housesReplace = (raw, at) => {
+      if (typeof raw === "string") return asset(raw, at);
+      if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+        const mapFields = bpRecord(raw, at, errors);
+        if (!mapFields) return undefined;
+        const entries = Object.entries(mapFields);
+        if (!entries.length) {
+          errors.push(`${at} 至少需要指定一个楼层键（如 "1"、"2"、"3+" 或 "default"）`);
+          return undefined;
+        }
+        const mapping = {};
+        for (const [floorKey, val] of entries) {
+          if (!HOUSE_FLOOR_KEY.test(floorKey)) {
+            errors.push(`${at}.${floorKey} 不是合法的楼层键（仅支持 "1"–"9"、"1+"–"9+" 或 "default"）`);
+            continue;
+          }
+          const id = typeof val === "string" ? val.trim() : "";
+          if (!id || id.search(BP_CONTROLS) !== -1 || ["__proto__", "constructor", "prototype"].includes(id) || !BP_MODEL_ID.test(id)) {
+            errors.push(`${at}.${floorKey} 必须是合法的资产 ID`);
+            continue;
+          }
+          if (!stored && assetIds && !assetIds.has(id)) {
+            errors.push(`${at}.${floorKey}：找不到资产 ${JSON.stringify(id)}`);
+            continue;
+          }
+          mapping[floorKey] = id;
+        }
+        return mapping;
+      }
+      errors.push(`${at} 必须是资产 ID 字符串，或楼层映射对象（如 { "1": "...", "2": "...", "3+": "..." }）`);
+      return undefined;
+    };
     readers.replace = (value, path) => bpFields(value, path, errors, {
-      houses: asset,
+      houses: housesReplace,
       fillers: (raw, at) => {
         const fields = bpRecord(raw, at, errors);
         const replacements = {};
@@ -1095,7 +1128,7 @@ const BLUEPRINT_TOOL_KNOBS = {
   growth: "岛屿升级时的成长规则，可选 style（默认，跟着风格长）、preset（只长这套蓝图/预设里已有的自带建筑、休闲设施和解锁物，不冒出其他种类）或 homes（除了住宅按对话数增加，不再自动新增自带建筑、休闲设施和升级解锁物，保留显式锚点、摆放与地标）。",
   note: "蓝图备注，最多 200 个字符。",
   placements: "v2 旧版绝对坐标摆放列表（不推荐新方案手算坐标，建议改用 anchors）。每项填 asset（资产 ID）或 builtin（自带建筑 ID），以及岛内局部坐标 x、z、弧度 yaw、正数 scale，可选高度 y 和出现等级 minLevel（1 到 6 的整数）。坐标用星球单位，0.001 等于 1 模型毫米。离岛心的水平距离上限为岛名义半径的 1.5 倍，scale 限制在 0.1 到 10。",
-  "replace.houses": "v2 使用此资产 ID 替换岛上风格自带的房屋。",
+  "replace.houses": "v2 使用自制资产替换岛上风格自带的房屋：可填单个资产 ID 字符串（全部住宅共用），或按层数映射的对象（键支持 \"1\"–\"9\"、\"1+\"–\"9+\"、\"default\"，如 { \"2\": idA, \"3+\": idB }；省略 \"1\" 和 \"default\" 时 1 级营地保留自带帐篷）。",
   "replace.fillers": "v2 自带建筑 ID 到自定义资产 ID 的替换表。",
   "replace.infra": "v2 升级设施种类（windmill/clockTower/tallTower/lighthouse/crane/fountain/well/garden/lamp/pen/campfire/stall）到模型或资产 ID 的替换表。",
   "replace.works": "v2 专长建筑种类（yard/engine/library/observatory/radioHut/guild）到模型或资产 ID 的替换表。",
@@ -1128,23 +1161,31 @@ function formatFinalMm(value) {
 }
 
 function formatModelSummaryNote(modelSummary) {
-  if (!Array.isArray(modelSummary) || !modelSummary.length) return "";
-  const severe = modelSummary.filter((m) => Number.isFinite(m?.minScale) && m.minScale < 0.55);
+  const list = Array.isArray(modelSummary) ? modelSummary : (Array.isArray(modelSummary?.models) ? modelSummary.models : []);
+  if (!list.length) return "";
+  const minK = (m) => Number.isFinite(m?.minScale) ? m.minScale : (Number.isFinite(m?.scaleMin) ? m.scaleMin : undefined);
+  const maxK = (m) => Number.isFinite(m?.maxScale) ? m.maxScale : (Number.isFinite(m?.scaleMax) ? m.scaleMax : undefined);
+  const sizeOf = (m) => formatFinalMm(m?.finalMm ?? (Number.isFinite(m?.finalW) && Number.isFinite(m?.finalD) && Number.isFinite(m?.finalH) ? [m.finalW, m.finalD, m.finalH] : undefined));
+  const severe = list.filter((m) => {
+    const k = minK(m);
+    return Number.isFinite(k) && k < 0.55;
+  });
   if (severe.length) {
     const items = severe.slice(0, 4).map((m) => {
-      const sizeText = formatFinalMm(m.finalMm);
-      return `${m.id}（${m.role ?? "模型"}×${m.count ?? 1}，最小缩放 ×${Number(m.minScale).toFixed(2)}${sizeText ? `，最终约 ${sizeText}` : ""}）`;
+      const sizeText = sizeOf(m);
+      return `${m.id}（${m.role ?? m.name ?? "模型"}×${m.count ?? 1}，最小缩放 ×${Number(minK(m)).toFixed(2)}${sizeText ? `，最终约 ${sizeText}` : ""}）`;
     }).join("、");
     return ` ⚠ 模型缩放提醒：以下模型被明显缩小（<0.55），门洞可能矮于 36mm 小人：${items}。`;
   }
-  const items = modelSummary.slice(0, 6).map((m) => {
-    const scaleText = Number.isFinite(m?.minScale)
-      ? (Number.isFinite(m?.maxScale) && Math.abs(m.maxScale - m.minScale) > 0.01
-        ? `×${Number(m.minScale).toFixed(2)}–${Number(m.maxScale).toFixed(2)}`
-        : `×${Number(m.minScale).toFixed(2)}`)
+  const items = list.slice(0, 6).map((m) => {
+    const lo = minK(m), hi = maxK(m);
+    const scaleText = Number.isFinite(lo)
+      ? (Number.isFinite(hi) && Math.abs(hi - lo) > 0.01
+        ? `×${Number(lo).toFixed(2)}–${Number(hi).toFixed(2)}`
+        : `×${Number(lo).toFixed(2)}`)
       : "";
-    const sizeText = formatFinalMm(m.finalMm);
-    return `${m.id}(${m.role ?? "模型"}×${m.count ?? 1}${scaleText ? ` ${scaleText}` : ""}${sizeText ? ` ${sizeText}` : ""})`;
+    const sizeText = sizeOf(m);
+    return `${m.id}(${m.role ?? m.name ?? "模型"}×${m.count ?? 1}${scaleText ? ` ${scaleText}` : ""}${sizeText ? ` ${sizeText}` : ""})`;
   }).join("、");
   return ` 自制模型摆放：${items}。`;
 }

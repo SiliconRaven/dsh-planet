@@ -13,6 +13,82 @@ function round1(n) {
   return r === 0 ? 0 : r;
 }
 
+const SHOT_KEYS = new Set(["label", "from", "lookAt", "target", "yaw", "pitch", "dist", "hour", "fov"]);
+
+function isVec3(value) {
+  return Array.isArray(value) && value.length === 3 && value.every(n => typeof n === "number" && Number.isFinite(n));
+}
+
+function validateShots(shots) {
+  if (!Array.isArray(shots) || shots.length < 1 || shots.length > 6) {
+    return { error: "shots 必须是包含 1 到 6 个镜头对象的数组。" };
+  }
+  const normalized = [];
+  for (let i = 0; i < shots.length; i++) {
+    const raw = shots[i];
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      return { error: `shots[${i}] 必须是镜头配置对象。` };
+    }
+    for (const k of Object.keys(raw)) {
+      if (!SHOT_KEYS.has(k)) return { error: `shots[${i}] 包含不支持的字段 ${k}。` };
+    }
+    const shot = {};
+    if (raw.label !== undefined) {
+      if (typeof raw.label !== "string") return { error: `shots[${i}].label 必须是字符串。` };
+      const trimmed = raw.label.trim();
+      if (trimmed) shot.label = Array.from(trimmed).slice(0, 80).join("");
+    }
+    const hasFrom = raw.from !== undefined, hasLookAt = raw.lookAt !== undefined;
+    if (hasFrom !== hasLookAt) {
+      return { error: `shots[${i}] 的 from 和 lookAt 必须成对填写。` };
+    }
+    if (hasFrom && hasLookAt) {
+      if (!isVec3(raw.from) || !isVec3(raw.lookAt)) {
+        return { error: `shots[${i}] 的 from 和 lookAt 必须是 3 个有限数字 [x, y, z]（岛内局部毫米 mm）。` };
+      }
+      if (Math.hypot(raw.from[0] - raw.lookAt[0], raw.from[1] - raw.lookAt[1], raw.from[2] - raw.lookAt[2]) <= 1e-3) {
+        return { error: `shots[${i}] 的 from 和 lookAt 不能重合。` };
+      }
+      shot.from = [...raw.from];
+      shot.lookAt = [...raw.lookAt];
+    }
+    if (raw.target !== undefined) {
+      if (!isVec3(raw.target)) return { error: `shots[${i}].target 必须是 3 个有限数字 [x, y, z]（岛内局部毫米 mm）。` };
+      shot.target = [...raw.target];
+    }
+    if (raw.yaw !== undefined) {
+      if (typeof raw.yaw !== "number" || !Number.isFinite(raw.yaw)) return { error: `shots[${i}].yaw 必须是有限数字（度）。` };
+      shot.yaw = raw.yaw;
+    }
+    if (raw.pitch !== undefined) {
+      if (typeof raw.pitch !== "number" || !Number.isFinite(raw.pitch) || raw.pitch < -20 || raw.pitch > 85) {
+        return { error: `shots[${i}].pitch 必须在 -20 到 85 度之间。` };
+      }
+      shot.pitch = raw.pitch;
+    }
+    if (raw.dist !== undefined) {
+      if (typeof raw.dist !== "number" || !Number.isFinite(raw.dist) || raw.dist <= 0) {
+        return { error: `shots[${i}].dist 必须是大于 0 的有限数字（毫米 mm）。` };
+      }
+      shot.dist = raw.dist;
+    }
+    if (raw.hour !== undefined) {
+      if (typeof raw.hour !== "number" || !Number.isFinite(raw.hour) || raw.hour < 0 || raw.hour > 24) {
+        return { error: `shots[${i}].hour 必须在 0 到 24 之间。` };
+      }
+      shot.hour = raw.hour;
+    }
+    if (raw.fov !== undefined) {
+      if (typeof raw.fov !== "number" || !Number.isFinite(raw.fov) || raw.fov < 10 || raw.fov > 120) {
+        return { error: `shots[${i}].fov 必须在 10 到 120 度之间。` };
+      }
+      shot.fov = raw.fov;
+    }
+    normalized.push(shot);
+  }
+  return { shots: normalized };
+}
+
 function validFocus(focus) {
   if (focus === null || typeof focus !== "object" || Array.isArray(focus)) return false;
   const keys = Object.keys(focus);
@@ -62,11 +138,21 @@ export function registerIslandTools(ctx, { read, render, renderAsset, assets, pe
       parameters: { type: "object", properties, required: ["key"], additionalProperties: false },
       output: {
         schema: { type: "object" },
-        render: (_args, value) => [{ type: "text", text: value.text },
-          ...(value.images ?? []).map(attachment => ({ type: "image", attachment }))],
+        render: (_args, value) => {
+          if (Array.isArray(value.shotBlocks) && value.shotBlocks.length) {
+            const blocks = value.text ? [{ type: "text", text: value.text }] : [];
+            for (const shot of value.shotBlocks) {
+              blocks.push({ type: "text", text: shot.caption });
+              blocks.push({ type: "image", attachment: shot.attachment });
+            }
+            return blocks;
+          }
+          return [{ type: "text", text: value.text },
+            ...(value.images ?? []).map(attachment => ({ type: "image", attachment }))];
+        },
       },
       async execute(args, exec) {
-        const { key, draft, angles, level, night, view, focus } = args ?? {};
+        const { key, draft, angles, level, night, view, focus, showPeople, shots } = args ?? {};
         if (!isBlueprintKey(key)) return { text: "请填写 planet_islands 列出的岛屿 key。" };
         if (draft !== undefined && typeof draft !== "boolean") return { text: "draft 必须是布尔值。" };
         if (level !== undefined && (!Number.isInteger(level) || level < 1 || level > 6)) return { text: "level 必须是 1 到 6 的整数。" };
@@ -74,6 +160,11 @@ export function registerIslandTools(ctx, { read, render, renderAsset, assets, pe
         if (night !== undefined && typeof night !== "boolean") return { text: "night 必须是布尔值。" };
         if (view !== undefined && (typeof view !== "string" || !VIEWS.has(view))) return { text: "view 必须是 overview、street 或 closeup。" };
         if (focus !== undefined && !validFocus(focus)) return { text: "focus 必须是包含有限数字 x 和 z 的对象，例如 { x: 0.05, z: -0.02 }。" };
+        if (showPeople !== undefined && typeof showPeople !== "boolean") return { text: "showPeople 必须是布尔值。" };
+        if (shots !== undefined) {
+          const checked = validateShots(shots);
+          if (checked.error) return { text: checked.error };
+        }
         try { return await execute(args, exec); }
         catch { return { text: "暂时无法读取岛屿布局，请打开星球同步目录后重试。" }; }
       },
@@ -87,10 +178,10 @@ export function registerIslandTools(ctx, { read, render, renderAsset, assets, pe
       return island ? { text: await island.map() } : missing;
     });
 
-  register("planet_island_view", "在宿主的无头浏览器为一座岛截图，用来验收生成配方：用 level 分别看 1、3、6 级，用 view 选 overview（全岛）/ street（街道近景）/ closeup（特写），配合 focus 坐标对准某栋楼或街口，用 night: true 检查夜晚灯光和窗户发光。当前模型不支持图片或机器没有浏览器时返回文字地图。每个会话每分钟最多六次。",
+  register("planet_island_view", "在宿主的无头浏览器为一座岛截图，用来验收生成配方：默认渲染示例居民小人（showPeople: true）方便对照 36mm 身高与门洞比例；可用 level 分别看 1、3、6 级，用 view 选 overview/street/closeup + focus 对准建筑，用 night: true 看夜景；也支持传 shots（1–6 个自由 3D 机位，支持 from/lookAt 街道人眼或 target/yaw/pitch/dist 环绕与独立 hour）一次连拍多张带标签截图。当前模型不支持图片或机器没有浏览器时返回文字地图。每个会话每分钟最多六次。",
     {
       key, draft, level,
-      angles: { type: "integer", minimum: 1, maximum: 4, description: "截图张数，默认 3。" },
+      angles: { type: "integer", minimum: 1, maximum: 4, description: "截图张数，默认 3（未传 shots 时生效）。" },
       night: { type: "boolean", description: "true 拍夜晚效果，检查灯光和窗户发光。默认白天。" },
       view: { type: "string", enum: ["overview", "street", "closeup"], description: "视角模式：overview（默认全岛）、street（街道高度近景，和玩家默认视角一致）、closeup（中近景特写）。" },
       focus: {
@@ -100,8 +191,30 @@ export function registerIslandTools(ctx, { read, render, renderAsset, assets, pe
         additionalProperties: false,
         description: "可选，岛内局部坐标（星球单位，与 planet_island_map 一致），配合 street 或 closeup 对准某栋楼或街口。",
       },
+      showPeople: { type: "boolean", description: "是否在岛上渲染示例居民小人（36mm），默认 true，方便直观检查门洞与街道尺度。" },
+      shots: {
+        type: "array",
+        minItems: 1,
+        maxItems: 6,
+        description: "可选，1–6 个自由 3D 机位。每项支持：1) 点对点 from/lookAt（岛内局部毫米 [x, y, z]，如街道人眼 [80, 45, 160] 看向 [0, 60, 0]）；2) 环绕 target（[x, y, z] mm，默认 [0, 40, 0]）、yaw（0–360°）、pitch（-20–85°）、dist（mm）。均可设 label、hour（0–24）、fov（度）。",
+        items: {
+          type: "object",
+          properties: {
+            label: { type: "string", description: "镜头标题。" },
+            from: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "相机位置 [x, y, z]（岛内局部毫米 mm）。" },
+            lookAt: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "相机看向目标 [x, y, z]（岛内局部毫米 mm）。" },
+            target: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "环绕目标点 [x, y, z]（岛内局部毫米 mm）。" },
+            yaw: { type: "number", description: "环绕水平角（度，0=+Z 南，90=+X 东）。" },
+            pitch: { type: "number", description: "环绕俯仰角（度，-20 到 85）。" },
+            dist: { type: "number", description: "环绕距离（毫米 mm）。" },
+            hour: { type: "number", description: "该镜头时间（0–24 时，覆盖 night）。" },
+            fov: { type: "number", description: "垂直视场角（度，10–120，默认 42）。" },
+          },
+          additionalProperties: false,
+        },
+      },
     },
-    async ({ key, draft, level, angles: count = 3, night = false, view = "overview", focus }, exec) => {
+    async ({ key, draft, level, angles: count = 3, night = false, view = "overview", focus, showPeople = true, shots }, exec) => {
       const at = now(), id = exec?.agent?.session?.id ?? "";
       for (const [session, times] of calls) if (at - times.at(-1) >= windowMs) calls.delete(session);
       const recent = (calls.get(id) ?? []).filter(time => at - time < windowMs);
@@ -114,19 +227,50 @@ export function registerIslandTools(ctx, { read, render, renderAsset, assets, pe
       const support = await checkImageSupport(ctx, exec);
       if (!support.ok) return fallback(`${support.reason}，以下是文字地图。`);
       const focusPoint = focus ? { x: focus.x, z: focus.z } : null;
+      const normalizedShots = shots !== undefined ? validateShots(shots).shots : undefined;
       try {
-        const frames = await render(island.snapshot, Array.from({ length: count }, (_, i) => i), {
-          signal: exec?.signal, night, focus: focusPoint, view,
+        const angleList = normalizedShots
+          ? normalizedShots.map((_, i) => i)
+          : Array.from({ length: count }, (_, i) => i);
+        const rendered = await render(island.snapshot, angleList, {
+          signal: exec?.signal,
+          night,
+          focus: focusPoint,
+          view,
+          showPeople,
+          ...(normalizedShots ? { shots: normalizedShots } : {}),
         });
+        const tags = [];
+        if (level) tags.push(`按 ${level} 级`);
+        if (!normalizedShots && view !== "overview") tags.push(VIEW_LABELS[view]);
+        if (night && !normalizedShots) tags.push("夜晚");
+        if (!normalizedShots && focusPoint) tags.push(`对准 (${round1(focusPoint.x * 1000) / 1000}, ${round1(focusPoint.z * 1000) / 1000})`);
+        if (showPeople === false) tags.push("无小人");
+
+        if (rendered && !Array.isArray(rendered) && Array.isArray(rendered.shots)) {
+          const images = [], shotBlocks = [];
+          for (const [i, shot] of rendered.shots.entries()) {
+            const data = shot?.png;
+            if (!data) continue;
+            const attachment = await support.attachments.saveImage({
+              data, mediaType: "image/png", name: `planet-island-shot-${i + 1}.png`,
+            });
+            const label = shot.label || normalizedShots?.[i]?.label || `镜头 ${i + 1}`;
+            images.push(attachment);
+            shotBlocks.push({ label, caption: `镜头 ${i + 1}：${label}`, attachment });
+          }
+          return {
+            text: `岛屿自由机位截图${tags.length ? `（${tags.join("，")}）` : ""}，共 ${shotBlocks.length} 个镜头。需要精确坐标时请用 planet_island_map。`,
+            images,
+            shotBlocks,
+          };
+        }
+
+        const frames = Array.isArray(rendered) ? rendered : (rendered?.png ? [rendered.png] : []);
         const images = [];
         for (const [i, data] of frames.entries()) {
           images.push(await support.attachments.saveImage({ data, mediaType: "image/png", name: `planet-island-${i + 1}.png` }));
         }
-        const tags = [];
-        if (level) tags.push(`按 ${level} 级`);
-        if (view !== "overview") tags.push(VIEW_LABELS[view]);
-        if (night) tags.push("夜晚");
-        if (focusPoint) tags.push(`对准 (${round1(focusPoint.x * 1000) / 1000}, ${round1(focusPoint.z * 1000) / 1000})`);
         const labels = view === "overview" ? angles : closeAngles;
         return {
           text: `岛屿截图${tags.length ? `（${tags.join("，")}）` : ""}，顺序为 ` + labels.slice(0, images.length).join("、") + "。需要精确坐标时请用 planet_island_map。",

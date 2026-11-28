@@ -105,8 +105,31 @@ export function islandSpec(isl, over = {}) {
 // ---------- a blueprint (docs/blueprint-api.md, docs/M4-style-character.md §7) ----------
 
 const isObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
+const HOUSE_FLOOR_KEY = /^([1-9]\+?|default)$/;
 /** A model of the player's own: { build(P, ctx), w, d, h }, model millimetres, front +Z; else null. */
 const userModel = (m) => (isObj(m) && typeof m.build === "function" && [m.w, m.d, m.h].every((v) => Number.isFinite(v) && v > 0) ? m : null);
+
+/**
+ * Resolve a house replacement spec (single model/string OR per-floor map { "1", "2", "3+", "default" })
+ * for a home of `floors` storeys. Returns the matched replacement or null (keep built-in style home/tent).
+ */
+export function resolveHouseReplacement(housesSpec, floors = 1) {
+  if (housesSpec == null) return null;
+  if (typeof housesSpec === "string") return housesSpec;
+  if (!isObj(housesSpec)) return null;
+  if (userModel(housesSpec) || (typeof housesSpec.id === "string" && Number.isFinite(housesSpec.w))) {
+    return housesSpec;
+  }
+  const f = Math.max(1, Math.floor(Number.isFinite(floors) ? floors : 1));
+  const exact = String(f);
+  if (Object.hasOwn(housesSpec, exact) && housesSpec[exact] != null) return housesSpec[exact];
+  for (let k = Math.min(9, f); k >= 1; k--) {
+    const plusKey = `${k}+`;
+    if (Object.hasOwn(housesSpec, plusKey) && housesSpec[plusKey] != null) return housesSpec[plusKey];
+  }
+  if (Object.hasOwn(housesSpec, "default") && housesSpec.default != null) return housesSpec.default;
+  return null;
+}
 /** The entries a list of ids names, in its order, unknown ids left out; null when none is left. */
 function entriesOf(list, byId) {
   if (!Array.isArray(list)) return null;
@@ -385,6 +408,16 @@ export function readBlueprint(bp, extraLots = null, level = 6) {
       ...(stages ? [...stages.unlockedInfra] : []),
     ]);
   }
+  let housesRep = userModel(rep.houses);
+  if (!housesRep && isObj(rep.houses)) {
+    const hm = {};
+    for (const [fk, spec] of Object.entries(rep.houses)) {
+      if (!HOUSE_FLOOR_KEY.test(fk)) continue;
+      const m = userModel(spec);
+      if (m) hm[fk] = m;
+    }
+    if (Object.keys(hm).length) housesRep = hm;
+  }
   return {
     kind: typeof plan.kind === "string" ? plan.kind : null,
     // (the island's silhouette, terrain.js SILHOUETTES, or an AI's own outline (normCustomShape);
@@ -401,7 +434,7 @@ export function readBlueprint(bp, extraLots = null, level = 6) {
     fillerMax: Number.isFinite(fl.max) ? clamp(Math.floor(fl.max), 0, 40) : null,
     leisureOnly: entriesOf(le.only, lById), leisureExclude,
     coast: typeof bp.coast === "string" ? bp.coast : null,
-    landmark, houses: userModel(rep.houses), fillerSwap, infraSwap, workSwap,
+    landmark, houses: housesRep, fillerSwap, infraSwap, workSwap,
     remove: remove?.size ? remove : null,
     growth, presetFillers, presetLeisure, presetInfra,
   };
@@ -695,12 +728,12 @@ export function* layoutSteps(isl, opts = {}) {
       faceIn: yawOf(tx, tz), faceOut: yawOf(-tx, -tz),
     };
   });
-  // (a blueprint's own home: every home is the player's model, scaled down if needed to fit the home's
-  // footprint without upscaling small models; its front on the home's front wall; the lot, the door and
-  // the spots in front of it stay the style's)
+  // (a blueprint's own home: single model or per-floor map { "1", "2", "3+", "default" }, scaled down
+  // if needed to fit the home's footprint without upscaling small models; omitted floors keep built-in)
   if (B?.houses) {
-    const m = B.houses;
     for (const h of houses) {
+      const m = resolveHouseReplacement(B.houses, h.floors);
+      if (!m) continue;
       const k = Math.min(1, fitK(m, h.w, h.d)), w = (m.w / 1000) * k, d = (m.d / 1000) * k, back = (h.d - d) / 2;
       h.custom = {
         id: m.id ?? null, name: m.name ?? m.id ?? null,

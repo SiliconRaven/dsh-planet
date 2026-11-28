@@ -2,9 +2,13 @@
  * Revision history, step notes, and built-in IDs do not own a custom model. */
 export function* assetReferences(blueprint) {
   if (!blueprint) return;
+  const houses = blueprint.replace?.houses;
+  const houseRefs = typeof houses === "string"
+    ? [houses]
+    : (houses && typeof houses === "object" && !Array.isArray(houses) ? Object.values(houses) : []);
   const refs = [
     blueprint.landmark,
-    blueprint.replace?.houses,
+    ...houseRefs,
     ...Object.values(blueprint.replace?.fillers ?? {}),
     ...Object.values(blueprint.replace?.infra ?? {}),
     ...Object.values(blueprint.replace?.works ?? {}),

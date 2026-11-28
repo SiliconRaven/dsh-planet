@@ -194,7 +194,28 @@ export function checkBlockModelGeometry(parts, { id = "model", name = null, decl
   return [`模型 ${label} 几何异常：${reasons.join("；")}`];
 }
 
-function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null } = {}) {
+function boxCorners(B) {
+  return [
+    [B.cx + B.ux * B.hu + B.vx * B.hv, B.cz + B.uz * B.hu + B.vz * B.hv],
+    [B.cx + B.ux * B.hu - B.vx * B.hv, B.cz + B.uz * B.hu - B.vz * B.hv],
+    [B.cx - B.ux * B.hu - B.vx * B.hv, B.cz - B.uz * B.hu - B.vz * B.hv],
+    [B.cx - B.ux * B.hu + B.vx * B.hv, B.cz - B.uz * B.hu + B.vz * B.hv],
+  ];
+}
+
+/** Exact horizontal edge-to-edge gap (island units) between two 2D oriented bounding boxes (0 if overlapping). */
+function boxBoxGap(A, B) {
+  if (boxesOverlap(A, B, 0)) return 0;
+  const ca = boxCorners(A), cb = boxCorners(B);
+  let best = Infinity;
+  for (let i = 0; i < 4; i++) {
+    best = Math.min(best, boxSegDist(A, cb[i], cb[(i + 1) % 4]));
+    best = Math.min(best, boxSegDist(B, ca[i], ca[(i + 1) % 4]));
+  }
+  return best;
+}
+
+function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null, allBuildings = [] } = {}) {
   const assetById = new Map((Array.isArray(assets) ? assets : []).filter((a) => a?.id).map((a) => [a.id, a]));
   const aiPlaced = [];
   const usedModelMeta = new Map(); // id -> { id, name, declaredSize }
@@ -222,7 +243,8 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null 
     aiPlaced.push({
       id, name, role: "house", k,
       w: h.custom.w ?? h.w, d: h.custom.d ?? h.d, h: h.custom.h ?? 0.04,
-      x: h.x, z: h.z, zone: h.zone ?? "residential", anchor: false,
+      x: h.x, z: h.z, yaw: h.yaw ?? 0, zone: h.zone ?? "residential", anchor: false,
+      box: buildingBox({ x: h.x, z: h.z, yaw: h.yaw ?? 0, w: h.custom.w ?? h.w, d: h.custom.d ?? h.d }),
     });
   }
 
@@ -238,7 +260,8 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null 
       id, name,
       role: f.anchor ? `anchor:${f.anchorAt ?? "custom"}` : `zone:${f.zone ?? "commercial"}`,
       k, w: f.w, d: f.d, h: f.h ?? 0.04,
-      x: f.x, z: f.z, zone: f.zone ?? "commercial", anchor: !!f.anchor,
+      x: f.x, z: f.z, yaw: f.yaw ?? 0, zone: f.zone ?? "commercial", anchor: !!f.anchor,
+      box: buildingBox(f),
     });
   }
 
@@ -253,7 +276,8 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null 
     aiPlaced.push({
       id, name, role: "placement", k,
       w: e.w, d: e.d, h: e.h ?? 0.024,
-      x: e.x, z: e.z, zone: null, anchor: false,
+      x: e.x, z: e.z, yaw: e.yaw ?? 0, zone: null, anchor: false,
+      box: buildingBox(e),
     });
   }
 
@@ -276,6 +300,34 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null 
     }
   }
 
+  // Island radius & building height ratio metrics
+  const rawRadiusMm = Math.max(1, (L.rN ?? L.r ?? 0.2) * 1000);
+  const islandRadiusMm = Math.round(rawRadiusMm);
+  const storeyU = L.S?.storey ?? 0.0576;
+  const roofU = L.S?.house?.roof ?? 0.034;
+  let maxBuildingMm = 0;
+  const heightOf = (item) => {
+    const b = item.b;
+    if (item.kind === "home") {
+      if (Number.isFinite(b?.custom?.h)) return b.custom.h * 1000;
+      return ((b?.floors ?? 1) * storeyU + roofU) * 1000;
+    }
+    if (Number.isFinite(b?.h)) return b.h * 1000;
+    return 30;
+  };
+  for (const item of allBuildings) {
+    const hm = heightOf(item);
+    if (hm > maxBuildingMm) maxBuildingMm = hm;
+  }
+  let maxCustomHeightMm = 0;
+  let tallestCustom = null;
+  for (const item of aiPlaced) {
+    const hm = item.h * 1000;
+    if (hm > maxCustomHeightMm) { maxCustomHeightMm = hm; tallestCustom = item; }
+    if (hm > maxBuildingMm) maxBuildingMm = hm;
+  }
+  const maxHeightRatio = Math.round((maxBuildingMm / rawRadiusMm) * 100) / 100;
+
   // Build concise modelSummary grouped by (id, role)
   const summaryMap = new Map();
   for (const item of aiPlaced) {
@@ -288,6 +340,7 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null 
       rec = {
         id: item.id, name: item.name, role: item.role, count: 0,
         minScale: item.k, maxScale: item.k, finalMm: [wMm, hMm, dMm],
+        finalW: wMm, finalD: dMm, finalH: hMm,
       };
       summaryMap.set(key, rec);
     }
@@ -295,17 +348,31 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null 
     if (item.k < rec.minScale) {
       rec.minScale = item.k;
       rec.finalMm = [wMm, hMm, dMm];
+      rec.finalW = wMm;
+      rec.finalD = dMm;
+      rec.finalH = hMm;
     }
     if (item.k > rec.maxScale) rec.maxScale = item.k;
   }
-  const modelSummary = [...summaryMap.values()].map((r) => ({
-    ...r,
-    minScale: Math.round(r.minScale * 100) / 100,
-    maxScale: Math.round(r.maxScale * 100) / 100,
-  }));
+  const modelSummary = [...summaryMap.values()].map((r) => {
+    const sMin = Math.round(r.minScale * 100) / 100;
+    const sMax = Math.round(r.maxScale * 100) / 100;
+    return {
+      ...r,
+      minScale: sMin,
+      maxScale: sMax,
+      scaleMin: sMin,
+      scaleMax: sMax,
+    };
+  });
 
   if (!aiPlaced.length && !usedModelMeta.size) {
-    return { scaleWarnings: [], clusterWarnings: [], geometryIssues: [], modelSummary };
+    return {
+      scaleWarnings: [], clusterWarnings: [], geometryIssues: [],
+      skylineWarnings: [], crowdingWarnings: [],
+      islandRadiusMm, maxBuildingMm: Math.round(maxBuildingMm), maxCustomHeightMm: 0, maxHeightRatio,
+      modelSummary,
+    };
   }
 
   // a) Severe downscaling (k < 0.55) on any placed custom AI building/house/anchor
@@ -394,7 +461,75 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null 
     }
   }
 
-  return { scaleWarnings, clusterWarnings, geometryIssues, modelSummary };
+  // d) Skyline height ratio check for custom AI models (warn if tallest custom building > 1.35 × islandRadiusMm)
+  const skylineWarnings = [];
+  if (tallestCustom && maxCustomHeightMm > 1.35 * rawRadiusMm) {
+    const ratio = (maxCustomHeightMm / rawRadiusMm).toFixed(2);
+    const label = tallestCustom.name && tallestCustom.name !== tallestCustom.id ? `「${tallestCustom.name}」(${tallestCustom.id})` : tallestCustom.id;
+    skylineWarnings.push(`tall-skyline: 最高自制楼 ${label} 高 ${Math.round(maxCustomHeightMm)}mm，超过岛半径 ${islandRadiusMm}mm 的 1.35 倍（${ratio}）`);
+  }
+
+  // e) Crowding / facade occlusion check for tall custom AI buildings (h > 120mm)
+  const crowdingWarnings = [];
+  const tallCustom = aiPlaced.filter((a) => a.h * 1000 > 120);
+  if (tallCustom.length) {
+    const neighbors = allBuildings.map((item) => ({
+      id: item.id,
+      x: Number.isFinite(item.b?.x) ? item.b.x : item.box.cx,
+      z: Number.isFinite(item.b?.z) ? item.b.z : item.box.cz,
+      hMm: heightOf(item),
+      box: item.box,
+      ref: item.b,
+    }));
+    const extremeItems = [];
+    const tightPairs = [];
+    const seenPairs = new Set();
+    for (const a of tallCustom) {
+      const hA = a.h * 1000;
+      let minGapMm = Infinity;
+      let nearest = null;
+      for (let ni = 0; ni < neighbors.length; ni++) {
+        const nb = neighbors[ni];
+        if (Math.hypot(nb.x - a.x, nb.z - a.z) < 1e-5 && Math.abs(nb.hMm - hA) < 1) continue;
+        const gapMm = boxBoxGap(a.box, nb.box) * 1000;
+        if (gapMm < minGapMm) { minGapMm = gapMm; nearest = nb; }
+        const pairRatio = Math.min(hA, nb.hMm) / Math.max(gapMm, 1);
+        if (pairRatio > 8 && gapMm < 45) {
+          const pKey = [
+            `${a.x.toFixed(3)},${a.z.toFixed(3)}`,
+            `${nb.x.toFixed(3)},${nb.z.toFixed(3)}`,
+          ].sort().join("|");
+          if (!seenPairs.has(pKey)) {
+            seenPairs.add(pKey);
+            tightPairs.push({ a, nb, hA, hB: nb.hMm, gapMm, ratio: pairRatio });
+          }
+        }
+      }
+      if (nearest && minGapMm < 18 && hA / Math.max(minGapMm, 1) > 10) {
+        extremeItems.push({ a, nearest, hA, hB: nearest.hMm, gapMm: minGapMm, ratio: hA / Math.max(minGapMm, 1) });
+      }
+    }
+    extremeItems.sort((p, q) => q.ratio - p.ratio);
+    for (const item of extremeItems.slice(0, 3)) {
+      const label = item.a.name && item.a.name !== item.a.id ? `「${item.a.name}」(${item.a.id})` : item.a.id;
+      crowdingWarnings.push(
+        `建筑过密遮挡：${label} @(${item.a.x.toFixed(3)},${item.a.z.toFixed(3)}) 高 ${Math.round(item.hA)}mm 与邻居 ${item.nearest.id} @(${item.nearest.x.toFixed(3)},${item.nearest.z.toFixed(3)})（高 ${Math.round(item.hB)}mm）间距仅 ${Math.round(item.gapMm)}mm（高距比 ${item.ratio.toFixed(1)}）`,
+      );
+    }
+    if (!crowdingWarnings.length && tightPairs.length >= 2) {
+      tightPairs.sort((p, q) => q.ratio - p.ratio);
+      const sample = tightPairs.slice(0, 2).map((p) =>
+        `${p.a.id}@(${p.a.x.toFixed(3)},${p.a.z.toFixed(3)},${Math.round(p.hA)}mm)↔${p.nb.id}@(${p.nb.x.toFixed(3)},${p.nb.z.toFixed(3)},${Math.round(p.hB)}mm) 间距 ${Math.round(p.gapMm)}mm`,
+      ).join("；");
+      crowdingWarnings.push(`建筑过密遮挡：有 ${tightPairs.length} 对相邻高楼高距比 > 8（如 ${sample}）`);
+    }
+  }
+
+  return {
+    scaleWarnings, clusterWarnings, geometryIssues, skylineWarnings, crowdingWarnings,
+    islandRadiusMm, maxBuildingMm: Math.round(maxBuildingMm), maxCustomHeightMm: Math.round(maxCustomHeightMm), maxHeightRatio,
+    modelSummary,
+  };
 }
 
 /** Evaluate all quality-gate metrics for a single laid-out island. */
@@ -560,9 +695,12 @@ export function evaluateIslandQuality(isl, L, preset = null, { checkWalk = true,
   // 8. Shape matches preset
   const shapeOk = !preset?.shape || L.shape?.silhouette === preset.shape;
 
-  // 9. AI custom model sanity & geometry checks (only triggered when custom AI models exist)
-  const { scaleWarnings, clusterWarnings, geometryIssues, modelSummary } = summarizeAndCheckAiModels(L, { blocks, assets, bp });
-  const warnings = [...scaleWarnings, ...clusterWarnings, ...geometryIssues];
+  // 9. AI custom model sanity, geometry, skyline & crowding checks (only triggered when custom AI models exist)
+  const {
+    scaleWarnings, clusterWarnings, geometryIssues, skylineWarnings, crowdingWarnings,
+    islandRadiusMm, maxBuildingMm, maxCustomHeightMm, maxHeightRatio, modelSummary,
+  } = summarizeAndCheckAiModels(L, { blocks, assets, bp, allBuildings });
+  const warnings = [...scaleWarnings, ...clusterWarnings, ...geometryIssues, ...skylineWarnings, ...crowdingWarnings];
 
   const templateOk = !L.templateMode || (templateRatio >= 0.95 && templateSkipped.every((s) => typeof s.reason === "string" && s.reason.length > 0));
   const pass = onRoadDetails.length === 0
@@ -627,6 +765,12 @@ export function evaluateIslandQuality(isl, L, preset = null, { checkWalk = true,
     scaleWarnings,
     clusterWarnings,
     geometryIssues,
+    skylineWarnings,
+    crowdingWarnings,
+    islandRadiusMm,
+    maxBuildingMm,
+    maxCustomHeightMm,
+    maxHeightRatio,
     warnings,
     modelSummary,
   };

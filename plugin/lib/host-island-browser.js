@@ -203,13 +203,13 @@ async function cleanUp(run, cdp, profile, root) {
   }
 }
 
-async function draw(cdp, url, angles, signal) {
+async function draw(cdp, url, angles, viewport, signal) {
   const send = (method, params, sessionId) => waitFor(cdp.send(method, params, sessionId), signal);
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const page = (method, params) => send(method, params, sessionId);
   await waitFor(cdp.restrictOrigin(sessionId, url.origin), signal);
-  await page("Emulation.setDeviceMetricsOverride", { ...VIEWPORT, deviceScaleFactor: 1, mobile: false });
+  await page("Emulation.setDeviceMetricsOverride", { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false });
   const navigation = await page("Page.navigate", { url: url.href });
   if (navigation.errorText) throw new Error(navigation.errorText);
 
@@ -281,13 +281,13 @@ async function drawAsset(cdp, url, viewport, signal) {
   return Buffer.from(data, "base64");
 }
 
-async function withBrowser(rawUrl, signal, runCapture) {
+async function withBrowser(rawUrl, signal, runCapture, deadlineMs = DEADLINE_MS) {
   const url = URL.parse(rawUrl);
   if (!url || url.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.username || url.password) {
     throw new IslandCaptureError("render_failed", "岛屿渲染地址必须是本机 HTTP");
   }
   if (capturing) throw new IslandCaptureError("capture_busy", "另一张岛屿截图正在生成");
-  const timeout = AbortSignal.timeout(DEADLINE_MS);
+  const timeout = AbortSignal.timeout(deadlineMs);
   const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
   const root = resolve(tmpdir());
   capturing = true;
@@ -325,13 +325,15 @@ async function withBrowser(rawUrl, signal, runCapture) {
   }
 }
 
-/** Capture up to four camera views from the local island renderer in a disposable browser. */
-export async function captureIsland(rawUrl, angles = [0, 1, 2], { signal } = {}) {
+/** Capture up to four (or up to six free-camera shots) views from the local island renderer in a disposable browser. */
+export async function captureIsland(rawUrl, angles = [0, 1, 2], { signal, viewport = VIEWPORT, maxAngles = 4 } = {}) {
   const views = Array.isArray(angles) ? [...angles] : [];
-  if (views.length < 1 || views.length > 4 || views.some((index) => !Number.isSafeInteger(index) || index < 0)) {
-    throw new IslandCaptureError("render_failed", "需要 1–4 个有效的相机角度");
+  const cap = Number.isInteger(maxAngles) && maxAngles >= 1 ? Math.min(6, maxAngles) : 4;
+  if (views.length < 1 || views.length > cap || views.some((index) => !Number.isSafeInteger(index) || index < 0)) {
+    throw new IslandCaptureError("render_failed", `需要 1–${cap} 个有效的相机角度`);
   }
-  return withBrowser(rawUrl, signal, (cdp, url, deadline) => draw(cdp, url, views, deadline));
+  const budgetMs = views.length > 4 ? 22_000 : DEADLINE_MS;
+  return withBrowser(rawUrl, signal, (cdp, url, deadline) => draw(cdp, url, views, viewport, deadline), budgetMs);
 }
 
 /** Capture a single 4-view contact sheet PNG from the local asset renderer in a disposable browser. */

@@ -28,17 +28,19 @@ export const islandPage = String.raw`<!doctype html>
     const closeupAngles = [[quarter, 0.55, 1.0], [5 * quarter, 0.55, 1.0], [-quarter, 0.55, 1.0], [0, 1.05, 1.1]];
     const frame = () => new Promise(requestAnimationFrame);
     let engine, islandId, islandEntry, lastView;
-    let viewMode = "overview", focusPoint = null;
+    let viewMode = "overview", focusPoint = null, shotList = null;
     let moves = Promise.resolve();
     const api = window.islandCapture = {
       ready: false,
       async setAngle(index) {
-        if (!Number.isInteger(index) || index < 0 || index > 3) throw new Error("取景编号应为 0 到 3。");
+        const maxIndex = shotList ? shotList.length - 1 : 3;
+        if (!Number.isInteger(index) || index < 0 || index > maxIndex) throw new Error("取景编号超出范围。");
         const move = moves.then(async () => {
           if (!await initialized) throw new Error(api.error);
           api.ready = false;
           try {
-            await showAngle(index);
+            if (shotList) await showShot(index);
+            else await showAngle(index);
             delete api.error;
             api.ready = true;
           } catch (error) {
@@ -50,6 +52,18 @@ export const islandPage = String.raw`<!doctype html>
         return move;
       },
     };
+
+    function buildShowcasePeople(id) {
+      return [
+        { id: "show-stroll-1", islandId: id, state: "idle", activity: "stroll", house: 0 },
+        { id: "show-stroll-2", islandId: id, state: "idle", activity: "stroll", house: 1 },
+        { id: "show-house-1", islandId: id, state: "idle", spot: "house", pose: "stand", house: 0 },
+        { id: "show-door-1", islandId: id, state: "idle", spot: "door", pose: "wave", house: 1 },
+        { id: "show-work-1", islandId: id, state: "working", activity: "edit", house: 0 },
+        { id: "show-plaza-1", islandId: id, state: "idle", spot: "plaza", pose: "cheer", house: 2 },
+        { id: "show-work-2", islandId: id, state: "working", activity: "other", house: 2 },
+      ];
+    }
 
     function loadScene(signal) {
       return new Promise((resolve, reject) => {
@@ -137,6 +151,24 @@ export const islandPage = String.raw`<!doctype html>
       return maxH > 0.01 ? maxH : 0.09;
     }
 
+    async function showShot(index) {
+      const shot = shotList[index];
+      const view = ["shot", index, shot.hour, shot.fov, shot.from.join(","), shot.lookAt.join(","), stage.clientWidth, stage.clientHeight].join("/");
+      const stats = engine.stats();
+      if (stats.isContextLost) throw new Error("WebGL 上下文已断开。");
+      if (view === lastView) return;
+      if (Number.isFinite(shot.hour)) engine.setHour(shot.hour);
+      const ok = engine.setCaptureCamera(islandId, {
+        from: shot.from.map((v) => v / 1000),
+        lookAt: shot.lookAt.map((v) => v / 1000),
+        fov: shot.fov,
+      });
+      if (!ok) throw new Error("自由相机参数无效。");
+      if (!engine.renderCapture()) throw new Error("相机取景未能完成。");
+      await frame();
+      lastView = view;
+    }
+
     async function showAngle(index) {
       const view = [index, viewMode, focusPoint ? (focusPoint.x + "," + focusPoint.z) : "", stage.clientWidth, stage.clientHeight].join("/");
       const stats = engine.stats();
@@ -191,8 +223,8 @@ export const islandPage = String.raw`<!doctype html>
     }
 
     async function initialize() {
-      const deadline = performance.now() + 13_000;
-      const signal = AbortSignal.timeout(12_000);
+      const deadline = performance.now() + 18_000;
+      const signal = AbortSignal.timeout(15_000);
       const [data, scene] = await Promise.all([
         fetch("./data", { cache: "no-store", credentials: "same-origin", signal }).then((response) => {
           if (!response.ok) throw new Error("无法读取岛屿数据，HTTP " + response.status + "。");
@@ -200,24 +232,41 @@ export const islandPage = String.raw`<!doctype html>
         }),
         loadScene(signal),
       ]);
-      const { island, assets, radius, personHeight, night = false, focus = null, view = "overview" } = data;
+      const {
+        island, assets, radius, personHeight,
+        night = false, hour = null, focus = null, view = "overview",
+        showPeople = true, characterPack = null, shots = null,
+      } = data;
       if (!island || typeof island.id !== "string" || !island.id) throw new Error("岛屿数据缺少 key。");
       islandId = island.id;
       viewMode = view === "street" || view === "closeup" ? view : "overview";
       focusPoint = focus && typeof focus === "object" && Number.isFinite(focus.x) && Number.isFinite(focus.z)
         ? { x: focus.x, z: focus.z }
         : null;
+      shotList = Array.isArray(shots) && shots.length > 0 ? shots : null;
+
+      const defaultHour = Number.isFinite(hour) ? hour : (night ? 22.5 : 12);
       engine = scene.createPlanet({ personHeight, capture: true });
-      engine.setHour(night ? 22.5 : 12);
+      engine.setHour(defaultHour);
       engine.setQuality("dpr-1");
+
       const assetList = Array.isArray(assets) ? assets.filter(localAsset) : [];
+      const packReady = showPeople !== false && characterPack && typeof characterPack === "object"
+        ? engine.setCharacterPack(characterPack).catch(() => null)
+        : Promise.resolve();
       const assetsReady = engine.preloadCaptureAssets(assetList);
-      await waitFor(assetsReady, deadline, "岛屿资产加载超时。");
+      await Promise.all([
+        packReady,
+        waitFor(assetsReady, deadline, "岛屿资产加载超时。"),
+      ]);
+
+      const people = showPeople !== false ? buildShowcasePeople(islandId) : [];
       engine.setWorld({
-        islands: [island], people: [], residents: [], assets: assetList,
+        islands: [island], people, residents: [], assets: assetList,
         planet: { radius },
       });
       engine.flushBuilds();
+      if (showPeople !== false) engine.fastForward(2.0);
       islandEntry = engine.__islands().get(islandId);
       const blueprint = engine.blueprintStatus()[islandId];
       if (blueprint?.ok === false) throw new Error("岛屿蓝图构建失败。" + (blueprint.error || ""));
@@ -225,7 +274,7 @@ export const islandPage = String.raw`<!doctype html>
         throw new Error("岛屿或蓝图资产尚未构建完成。");
       }
       engine.attach(stage);
-      await showAngle(0);
+      await (shotList ? showShot(0) : showAngle(0));
       api.ready = true;
       return true;
     }

@@ -133,7 +133,7 @@
 | `dock.side` | 码头两侧 |
 | `road.main` | 主干道两旁 |
 
-`planet_island_map` 列出这座岛上每种 `at` 的实际坐标。自制模型做锚点时太大会被等比缩小：广场中心最大跨度
+`planet_island_map` 列出这座岛上每种 `at` 的实际坐标。如果某规划（例如 `ringGrid`）的 `waterfront` 或某个分区没有可用地块，地图会在对应行标注「(无可用地块，请勿放锚点)」，此时不要往该分区放置锚点。自制模型做锚点时太大会被等比缩小：广场中心最大跨度
 `min(160, 0.46 × 岛最远海岸)` 毫米，滨海三类 `min(240, 0.64 × …)`，其余 `min(115, 0.32 × …)`。
 
 ### stages（v2）：各级规则
@@ -171,17 +171,19 @@
 
 ```json
 "replace": {
-  "houses": "asset-…",
+  "houses": { "2": "asset-low…", "3+": "asset-tall…" },
   "fillers": { "guildhall": "asset-…" },
   "infra": { "windmill": "asset-…", "lamp": "asset-…" },
   "works": { "library": "asset-…" }
 }
 ```
 
-`houses` 和 `fillers` 的值只能是资产 ID；`fillers` 的键是本风格自带建筑 ID。`infra` 的键是 12 种升级设施，
-`works` 的键是 `yard engine library observatory radioHut guild`，值可以是自带模型或资产 ID。
-`replace.houses` 在每栋住宅地块里放**一份完整模型**（不会按楼层叠放），等比缩放到该住宅的占地内且不放大；
-`replace.fillers` 同样等比缩放到原自带建筑的占地里。
+- `houses` 既可以填单个资产 ID 字符串（全部住宅共用），也可以填**按层数映射的对象**，键支持 `"1"`–`"9"`、`"1+"`–`"9+"` 和 `"default"`，值为资产 ID。
+  按住宅层数匹配顺序：精确层数（如 `"2"`）→ 不大于该层数的最大 `"K+"`（如 `"3+"` 匹配 3 层和 4 层）→ `"default"` → 都不匹配时保留风格自带住宅（例如省略 `"1"` 和 `"default"`，1 级营地仍显示自带帐篷）。
+- `fillers` 的键是本风格自带建筑 ID，值为资产 ID。`infra` 的键是 12 种升级设施，
+  `works` 的键是 `yard engine library observatory radioHut guild`，值可以是自带模型或资产 ID。
+- `replace.houses` 在每栋住宅地块里放**一份完整模型**（不会按楼层叠放），等比缩放到该住宅的占地内且不放大；
+  `replace.fillers` 同样等比缩放到原自带建筑的占地里。
 
 ### growth
 

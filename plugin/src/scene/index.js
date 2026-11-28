@@ -65,6 +65,14 @@ const ATLAS = 2048;  // ground-mask atlas size (px)
 
 let createdCount = 0;
 
+export function homeLabelHeight(H, S) {
+  const customH = H?.custom?.h;
+  const baseH = Number.isFinite(customH) && customH > 0
+    ? customH
+    : (S.storey * (H?.floors ?? 1) + S.house.roof);
+  return baseH + 0.01;
+}
+
 export function createPlanet({ onSelect, onEvent, personHeight, capture = false } = {}) {
   createdCount++;
   const emit = (type, data) => { try { onEvent?.({ type, ...data }); } catch { /* debug only */ } };
@@ -987,7 +995,7 @@ export function createPlanet({ onSelect, onEvent, personHeight, capture = false 
       for (const [h, count] of n) {
         const H = homeOf(e.layout, h);
         const tx = -Math.cos(H.a), tz = -Math.sin(H.a);
-        const top = S.storey * (H.floors ?? 1) + S.house.roof + 0.01;
+        const top = homeLabelHeight(H, S);
         list.push({ key: `${islandId}|${h}`, islandId, house: h, n: count, pos: onPlanet(e, H.x + tx * 0.006, e.layout.groundY + top, H.z + tz * 0.006) });
       }
     }
@@ -1428,7 +1436,10 @@ export function createPlanet({ onSelect, onEvent, personHeight, capture = false 
     wake();
     return true;
   }
+  let capturePose = null;
   function focusIsland(id, opts = {}) {
+    capturePose = null;
+    if (camera.fov !== 36) { camera.fov = 36; camera.updateProjectionMatrix(); }
     const e = islands.get(id);
     if (!e) return deferFocus(id, () => focusIsland(id, opts), opts);
     let center;
@@ -1447,6 +1458,31 @@ export function createPlanet({ onSelect, onEvent, personHeight, capture = false 
     if (opts.yaw == null && !opts.fromDir && e.layout.viewA != null) opts = { ...opts, fromDir: new Vector3(Math.cos(e.layout.viewA), 0, Math.sin(e.layout.viewA)).applyQuaternion(e.quat) };
     rig.toIsland(id, center, e.dir, e.r + 0.03, opts);
     wake();
+    return true;
+  }
+  /** Capture only: place the camera directly at island-local `from` looking at `lookAt` (planet units; y above groundY). */
+  function setCaptureCamera(id, { from, lookAt, fov = 42 } = {}) {
+    if (!capture) return false;
+    const e = islands.get(id);
+    if (!e || !Array.isArray(from) || from.length !== 3 || !Array.isArray(lookAt) || lookAt.length !== 3) return false;
+    if (!from.every(Number.isFinite) || !lookAt.every(Number.isFinite)) return false;
+    if (rig.mode !== "island" || rig.focusId !== id) focusIsland(id, { ms: 1 });
+    const pos = onPlanet(e, from[0], e.layout.groundY + from[1], from[2]);
+    const target = onPlanet(e, lookAt[0], e.layout.groundY + lookAt[1], lookAt[2]);
+    const dir = target.clone().sub(pos);
+    const dist = dir.length();
+    if (!(dist > 1e-5)) return false;
+    dir.divideScalar(dist);
+    const up = e.dir.clone();
+    if (Math.abs(dir.dot(up)) > 0.995) up.set(0, 0, -1).applyQuaternion(e.quat);
+    const camFov = Number.isFinite(fov) ? Math.max(15, Math.min(90, fov)) : 42;
+    capturePose = { islandId: id, pos, target, up, fov: camFov, dist };
+    camera.fov = camFov;
+    camera.position.copy(pos);
+    camera.up.copy(up);
+    camera.lookAt(target);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld(true);
     return true;
   }
   /** dev: look at a station (a specialty building) from where its workers face */
@@ -1616,7 +1652,7 @@ export function createPlanet({ onSelect, onEvent, personHeight, capture = false 
   /** the warm night pools: the 16 lamps and windows nearest to what the camera looks at */
   let glowFor = null;
   function updateNightGlow() {
-    const tgt = rig.target();
+    const tgt = capturePose ? capturePose.target : rig.target();
     if (sky.night < 0.05) { W.uGlowN.value = 0; return; }
     if (glowFor && glowFor.distanceTo(tgt) < 0.02) return;
     glowFor = tgt.clone();
@@ -1996,11 +2032,12 @@ export function createPlanet({ onSelect, onEvent, personHeight, capture = false 
     // the sun: along the cel ramp's light (view space) — shadows where the shading says
     sunDir.copy(WU.uLightDir.value).transformDirection(camera.matrixWorld);
     if (lod === "detail") {
-      const focus = rig.mode === "island" ? islands.get(rig.focusId) : null;
+      const focus = rig.mode === "island" ? islands.get(rig.focusId) : (capturePose ? islands.get(capturePose.islandId) : null);
+      const camDist = capturePose ? capturePose.dist : rig.distance;
       const ext = rig.mode === "island"
-        ? Math.min(planetR * 1.15, Math.max(focus ? focus.reach + 0.14 : 0.45, rig.distance * 0.62))
+        ? Math.min(planetR * 1.15, Math.max(focus ? focus.reach + 0.14 : 0.45, camDist * 0.62))
         : Math.min(planetR * 1.1, Math.max(0.5, alt * 0.9));
-      if (rig.mode === "island") shadowTarget.copy(rig.target());
+      if (rig.mode === "island") shadowTarget.copy(capturePose ? capturePose.target : rig.target());
       else shadowTarget.copy(camera.position).normalize().multiplyScalar(planetR);
       Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext, near: 0.05, far: ext * 2 + 2 });
       sun.shadow.camera.updateProjectionMatrix();
@@ -2512,13 +2549,24 @@ export function createPlanet({ onSelect, onEvent, personHeight, capture = false 
       const entries = assets.map((asset) => assetStore.want(asset)).filter(Boolean);
       return () => entries.every((entry) => entry.state !== "loading");
     },
+    /** Capture only: place camera at island-local from/lookAt (planet units). */
+    setCaptureCamera,
     /** Capture only: finish a short focus move and render a single scene frame on demand. */
     renderCapture() {
       if (!capture || !root.isConnected || gl.isContextLost()) return false;
       const rect = root.getBoundingClientRect();
       if (Math.floor(rect.width) !== width || Math.floor(rect.height) !== height) resize(rect.width, rect.height);
       const now = performance.now();
-      rig.update(now + 2);
+      if (capturePose) {
+        camera.fov = capturePose.fov;
+        camera.position.copy(capturePose.pos);
+        camera.up.copy(capturePose.up);
+        camera.lookAt(capturePose.target);
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld(true);
+      } else {
+        rig.update(now + 2);
+      }
       renderFrame(now);
       gl.flush();
       return !gl.isContextLost() && renderer.info.render.triangles > 0;

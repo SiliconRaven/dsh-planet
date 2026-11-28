@@ -91,6 +91,10 @@
   **怎么修**：先看 `planet_island_map` 中目标分区的真实地块宽深，把模型改小到贴近地块大小后用 `planet_asset_update` 原地更新。
 - **同款模型扎堆**：同一分区里同一款自制模型连续或总数过多（池里有多种模型时连续/扎堆 ≥ 5 栋，或单区总数 ≥ 7 栋）时会报警。
   **怎么修**：在 `plan.zones.*.pool` 里多放 2–4 款不同体量的模型，并用 `{ model, weight, max }` 限制单款上限。
+- **天际线高度比过高**：自制建筑最高高度超过岛半径的 `1.35` 倍（`maxCustomHeight / islandRadius > 1.35`）时会报警。
+  **怎么修**：先看 `planet_island_map` 顶部的岛半径和 `maxHeightRatio`，降低超高塔的高度或只在足够大的岛上放高塔。
+- **高楼过密 / 立面贴面遮挡**：高度超过 `120 mm` 的自制高楼与邻楼水平净距过小（相邻对 `min(hA, hB) / gap > 8` 或高楼 `h / nearestGap > 10` 且净距 `< 18 mm`）时会报警，并给出坐标、高度和净距（mm）。
+  **怎么修**：缩小高楼占地、在 `plan.zones.*.pool` 里混入低矮配楼并用 `max` 限制高楼数量，或提高 `plan.green` 留白。
 - **积木模型几何问题**：底面悬空（`minY > 2 mm`）、埋地（`minY < -4 mm`）、水平中心明显偏离原点、或有悬空未支撑的子部件时，
   在 `planet_asset_import` / `planet_asset_update` 返回的 `warnings` 以及草稿质量检查里都会指出具体模型和部件。
   **怎么修**：用 `planet_asset_view({ id })` 确认后修改坐标，再用 `planet_asset_update` 原地更新。
@@ -105,8 +109,8 @@
 
 所以检查通过以后，建议这样看截图验收：
 1. 自制模型导入或更新后，立刻用 `planet_asset_view({ id })` 看带 36 mm 小人参照的四视图；
-2. 用 `planet_island_view({ key, draft: true, level })` 把 1、3、6 级各看一次全岛；
-3. 再用 `planet_island_view({ key, draft: true, view: "street" })`（或配 `focus: { x, z }` + `view: "closeup"`）看街道近景细节，以及 `night: true` 检查夜景和 `mat: "window"` 窗户发光。
+2. 用 `planet_island_view({ key, draft: true, level })` 把 1、3、6 级各看一次全岛（默认开启 `showPeople: true`，可直接看到 36 mm 居民站在门前和街上）；
+3. 用 `planet_island_view` 的自由机位 `shots`（每次最多 6 个镜头）一次验收关键角度——支持点对点人眼机位 `{ label, from: [x,y,z], lookAt: [x,y,z], hour }` 和环绕机位 `{ label, target: [x,y,z], yaw, pitch, dist, hour }`（坐标均为岛内局部毫米 mm，可同一次调用里拍白天街道与 `hour: 22.5` 夜景）。
 
 ## 一次修复的顺序
 

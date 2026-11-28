@@ -546,3 +546,179 @@ test("draft created-assets lists session-created models including abandoned ones
   assert.equal(assets.ids().has(alsoLive.id), true);
   assert.equal(assets.ids().has(reusedUser.id), true);
 });
+
+test("planet_island_view supports showPeople and free-camera shots[] with validation and labeled multi-image output", async () => {
+  const tools = new Map();
+  const savedImages = [];
+  const renderCalls = [];
+  const services = {
+    llm: { async resolveModelInfo() { return { inputModalities: ["image"] }; } },
+    attachments: {
+      imageLimits: { mediaTypes: ["image/png"] },
+      async saveImage(img) {
+        savedImages.push(img);
+        return { attachmentId: `shot-${savedImages.length}`, mediaType: img.mediaType, bytes: img.data.length };
+      },
+    },
+  };
+  registerIslandTools(
+    { tools: { register: (d) => tools.set(d.name, d) }, get: (k) => services[k] },
+    {
+      read: async (key) => ({ snapshot: { key }, map: () => "MAP_TEXT" }),
+      render: async (snapshot, angleList, opts) => {
+        renderCalls.push({ snapshot, angleList, opts });
+        if (opts.shots) {
+          return {
+            shots: opts.shots.map((s, i) => ({
+              label: s.label ?? `Shot ${i + 1}`,
+              png: Buffer.from([100 + i]),
+              width: 960,
+              height: 600,
+            })),
+          };
+        }
+        return angleList.map((i) => Buffer.from([i]));
+      },
+    },
+  );
+  const viewTool = tools.get("planet_island_view");
+  const exec = (id = "shots-sess") => ({
+    agent: { session: { id, requestHeader: () => ({ config: { provider: "p", model: "m" } }) } },
+  });
+
+  // Default showPeople is true
+  const defRes = await viewTool.execute({ key: "ws:test-city", angles: 1 }, exec("s-def"));
+  assert.equal(defRes.images.length, 1);
+  assert.equal(renderCalls.at(-1).opts.showPeople, true);
+  assert.equal(renderCalls.at(-1).opts.shots, undefined);
+
+  // Explicit showPeople: false + free-camera shots[] (both from/lookAt and target/yaw/pitch/dist + per-shot hour/fov)
+  const shotsInput = [
+    { label: "主街人眼", from: [80, 45, 160], lookAt: [0, 60, 0], fov: 45 },
+    { label: "夜景环绕", target: [0, 50, 0], yaw: 135, pitch: 28, dist: 380, hour: 22.5 },
+  ];
+  const shotRes = await viewTool.execute({
+    key: "ws:test-city",
+    draft: true,
+    level: 6,
+    showPeople: false,
+    shots: shotsInput,
+  }, exec("s-shots"));
+  assert.equal(shotRes.images.length, 2);
+  assert.equal(shotRes.shotBlocks.length, 2);
+  assert.equal(renderCalls.at(-1).opts.showPeople, false);
+  assert.deepEqual(renderCalls.at(-1).opts.shots, shotsInput);
+
+  // MCP output.render emits intro text + per-shot labeled caption & image block
+  const blocks = viewTool.output.render({}, shotRes);
+  assert.deepEqual(blocks.map((b) => b.type), ["text", "text", "image", "text", "image"]);
+  assert.match(blocks[1].text, /镜头 1：主街人眼/);
+  assert.equal(blocks[2].attachment.attachmentId, "shot-2");
+  assert.match(blocks[3].text, /镜头 2：夜景环绕/);
+  assert.equal(blocks[4].attachment.attachmentId, "shot-3");
+
+  // Invalid showPeople and shots[] rejected before calling render
+  const beforeCalls = renderCalls.length;
+  for (const [badArgs, pattern] of [
+    [{ key: "ws:test-city", showPeople: "yes" }, /showPeople 必须是布尔值/],
+    [{ key: "ws:test-city", shots: [] }, /1 到 6 个镜头/],
+    [{ key: "ws:test-city", shots: Array.from({ length: 7 }, () => ({ yaw: 0 })) }, /1 到 6 个镜头/],
+    [{ key: "ws:test-city", shots: [{ from: [0, 40, 100] }] }, /from 和 lookAt 必须成对/],
+    [{ key: "ws:test-city", shots: [{ from: [0, 40, 100], lookAt: [0, 40, 100] }] }, /不能重合/],
+    [{ key: "ws:test-city", shots: [{ from: [0, NaN, 100], lookAt: [0, 0, 0] }] }, /3 个有限数字/],
+    [{ key: "ws:test-city", shots: [{ target: [0, 10] }] }, /3 个有限数字/],
+    [{ key: "ws:test-city", shots: [{ pitch: 90 }] }, /-20 到 85/],
+    [{ key: "ws:test-city", shots: [{ dist: -10 }] }, /大于 0/],
+    [{ key: "ws:test-city", shots: [{ hour: 25 }] }, /0 到 24/],
+    [{ key: "ws:test-city", shots: [{ fov: 5 }] }, /10 到 120/],
+    [{ key: "ws:test-city", shots: [{ unknown: 1 }] }, /不支持的字段/],
+  ]) {
+    const res = await viewTool.execute(badArgs, exec("s-bad"));
+    assert.match(res.text, pattern, `expected ${pattern} for ${JSON.stringify(badArgs)}, got: ${res.text}`);
+  }
+  assert.equal(renderCalls.length, beforeCalls, "invalid shots/showPeople must not call render");
+});
+
+test("replace.houses supports per-floor asset map validation, stored round-trip, ai:false blocking, and asset usage tracking", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "planet-houses-floormap-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let usage = () => [];
+  const storeDir = join(dir, "store");
+  const assets = createAssetHost(storeDir, {
+    usedBy: (id) => usage(id),
+    withReferenceLock: (task) => presets.withReferenceLock(() => drafts.withReferenceLock(() => blueprints.withReferenceLock(task))),
+  });
+  const blueprints = createBlueprintHost(storeDir, { assetIds: assets.ids, blockedIds: assets.blockedIds });
+  const drafts = createDraftHost(storeDir, blueprints, { assets, usedBy: (id) => usage(id) });
+  const presets = createPresetHost(storeDir, blueprints);
+  usage = createAssetUsageLookup(blueprints, drafts, presets);
+
+  const importBox = async (name) => {
+    const file = join(dir, `${name}.json`);
+    await writeFile(file, JSON.stringify({ parts: [{ shape: "box", size: [30, 50, 30], pos: [0, 25, 0] }] }));
+    const res = await assets.import(file, name, "agent:builder");
+    assert.ok(res.ok, JSON.stringify(res));
+    return res.asset.id;
+  };
+  const h1 = await importBox("house-1f");
+  const h2 = await importBox("house-2f");
+  const h3 = await importBox("house-3plus");
+  const hDef = await importBox("house-default");
+  const hPrivate = await importBox("house-private");
+  assert.ok((await assets.setAi(hPrivate, false)).ok);
+
+  const bp = {
+    v: 2,
+    replace: {
+      houses: { "1": h1, "2": h2, "3+": h3, default: hDef },
+    },
+  };
+
+  // Schema validation & stored round-trip
+  const valid = validateBlueprint("ws:test-city", bp, sampleCatalog, assets.ids());
+  assert.equal(valid.ok, true, valid.errors.join("\n"));
+  assert.deepEqual(valid.normalized, bp);
+  const stored = validateBlueprint("ws:test-city", valid.normalized, null, null, { stored: true });
+  assert.equal(stored.ok, true, stored.errors.join("\n"));
+  assert.deepEqual(stored.normalized, valid.normalized);
+
+  // assetReferences / usesAsset track every floor-mapped asset
+  const refs = [...assetReferences(valid.normalized)];
+  for (const id of [h1, h2, h3, hDef]) {
+    assert.ok(refs.includes(id), `assetReferences should include ${id}`);
+    assert.equal(usesAsset(valid.normalized, id), true);
+  }
+
+  // Invalid floor map keys, empty map, unknown asset IDs, and bad types fail cleanly
+  for (const [housesSpec, pattern] of [
+    [{}, /至少需要指定一个楼层键/],
+    [{ "0": h1 }, /不是合法的楼层键/],
+    [{ "10": h1 }, /不是合法的楼层键/],
+    [{ "2-": h1 }, /不是合法的楼层键/],
+    [{ other: h1 }, /不是合法的楼层键/],
+    [{ "2": "asset-99999999-9999-4999-8999-999999999999" }, /找不到资产/],
+    [{ "2": 123 }, /合法的资产 ID/],
+    [[h1], /资产 ID 字符串，或楼层映射对象/],
+  ]) {
+    const res = validateBlueprint("ws:test-city", { v: 2, replace: { houses: housesSpec } }, sampleCatalog, assets.ids());
+    assert.equal(res.ok, false, `expected invalid replace.houses: ${JSON.stringify(housesSpec)}`);
+    assert.match(res.errors.join("\n"), pattern);
+  }
+
+  // Agent draft rejects ai:false inside replace.houses floor map
+  const denied = await drafts.put("ws:test-city", {
+    v: 2,
+    replace: { houses: { "2": h2, "3+": hPrivate } },
+  }, { by: "agent:builder" });
+  assert.equal(denied.ok, false);
+  assert.match(denied.errors[0], /没允许 AI 用/);
+
+  // Draft referencing floor map protects all mapped assets from deletion (in_use)
+  const savedDraft = await drafts.put("ws:test-city", bp, { by: "agent:builder" });
+  assert.equal(savedDraft.ok, true, JSON.stringify(savedDraft));
+  for (const id of [h1, h2, h3, hDef]) {
+    const del = await assets.remove(id, { force: false });
+    assert.equal(del.ok, false, `expected ${id} to be in_use`);
+    assert.equal(del.code, "in_use");
+  }
+});

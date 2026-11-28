@@ -52,8 +52,9 @@
 5. `planet_island_map({ key })`：文字地图——名义半径、每 30° 的海岸半径、广场、码头、道路、每栋楼的占地和朝向、
    空地、各分区的真实地块尺寸范围（mm）、9 种语义锚点的位置、41×41 字符俯视图。**写配方和设计模型前先看它**，
    按目标分区的实际地块尺寸做模型，避免放进地块后被严重缩小。
-6. `planet_island_view({ key })`：截图看现在的样子（俯视和斜视，默认 3 张，`angles` 1–4；也支持
-   `view: "street" | "closeup"` 看街道近景/特写、`focus: { x, z }` 对准具体坐标、`night: true` 看夜景）。
+6. `planet_island_view({ key })`：截图看现在的样子（默认开启 `showPeople: true`，在岛上渲染 36 mm 居民小人方便对照门洞与街道尺度；
+   除 `angles` / `view: "street" | "closeup"` / `focus: { x, z }` / `night: true` 外，也支持传 `shots` 数组一次连拍 1–6 个自由 3D 机位，
+   支持 `from`/`lookAt` 街道人眼镜头或 `target`/`yaw`/`pitch`/`dist` 环绕镜头，且每个镜头可单独设 `hour` 拍日夜对比）。
    模型看不了图或机器没有浏览器时返回文字地图。每个会话每分钟最多 6 次。
 7. 设计：先定风格和轮廓（`style`、`plan.shape`），再定规划（`plan.kind` 等），然后是配方
    （`plan.zones`、`anchors`、`stages`、`vignettes`）。用到自制模型时：先 `planet_asset_import`，
@@ -89,7 +90,7 @@
 | `planet_islands()` | 岛和目录、旋钮说明 | 否 |
 | `planet_island_get({ key })` | 正式蓝图、版本号、最近 5 个版本 | 否 |
 | `planet_island_map({ key, draft?, level? })` | 文字地图（含分区地块尺寸与模型缩放）；`level` 1–6 按那一级布局 | 否 |
-| `planet_island_view({ key, draft?, level?, angles?, view?, focus?, night? })` | 岛屿截图（6 次/分钟）：支持 `overview`/`street`/`closeup`、`focus` 和 `night` | 单独限额 |
+| `planet_island_view({ key, draft?, level?, angles?, view?, focus?, night?, showPeople?, shots? })` | 岛屿截图（6 次/分钟）：默认带 36 mm 居民小人；支持 `overview`/`street`/`closeup`、`night` 或 `shots` 1–6 个自由 3D 机位 | 单独限额 |
 | `planet_island_apply({ key, blueprint, note? })` | 存一步草稿（完整蓝图），返回质检与自制模型缩放摘要 | 是 |
 | `planet_island_undo({ key })` | 把正式岛的上一版放进草稿 | 是 |
 | `planet_island_restore({ key, rev })` | 把指定历史版放进草稿 | 是 |
