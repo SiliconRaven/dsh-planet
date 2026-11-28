@@ -252,12 +252,12 @@ test("blueprint landmark: the landmark lot gets the named building (any style's)
 test("blueprint replace: every home and the named building built with the player's model, fitted, lots and doors where they were", () => {
   const isl = islandOf(16, 4, { house: "medieval", level: 5, size: 2 });
   const L0 = layoutIsland(isl);
-  const hm = userModel(50, 40, 70, 0xcc6644);
+  const hm = userModel(120, 96, 168, 0xcc6644);
   const target = L0.fillers.find((f) => f.model)?.id;
   assert.ok(target, "a building to swap");
   const fm = userModel(10, 10, 30, 0x4466cc);
   const L = layoutIsland(isl, { bp: { replace: { houses: hm, fillers: { [target]: fm, "no-such": fm } } } });
-  // (the homes: where they were, each the player's model as big as fits its footprint, front on the front wall)
+  // (the homes: where they were, each oversized model scaled down to fit its footprint, front on the front wall)
   assert.deepEqual(L.houses.map((h) => [h.x, h.z, h.yaw, h.door]), L0.houses.map((h) => [h.x, h.z, h.yaw, h.door]));
   for (const h of L.houses) {
     const c = h.custom;
@@ -266,6 +266,18 @@ test("blueprint replace: every home and the named building built with the player
     assert.ok(near(c.w / c.d, 50 / 40) && near(c.h / c.w, 70 / 50), `house ${h.i}: aspect kept`);
     const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw);
     assert.ok(near((c.x - h.x) * fx + (c.z - h.z) * fz + c.d / 2, h.d / 2), `house ${h.i}: front on the front wall`);
+  }
+  // (a small house model is never upscaled past 1× and stays inside the lot footprint)
+  const smallHm = userModel(50, 40, 70, 0xcc6644);
+  const Lsmall = layoutIsland(isl, { bp: { replace: { houses: smallHm } } });
+  for (const h of Lsmall.houses) {
+    const c = h.custom;
+    assert.ok(c && c.build === smallHm.build, `small house ${h.i}`);
+    assert.equal(c.k, 1, `small house ${h.i}: not upscaled`);
+    assert.ok(near(c.w, 0.05) && near(c.d, 0.04) && near(c.h, 0.07), `small house ${h.i}: exact 1× mm size`);
+    assert.ok(c.w <= h.w + 1e-9 && c.d <= h.d + 1e-9, `small house ${h.i}: within lot`);
+    const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw);
+    assert.ok(Math.abs((c.x - h.x) * fx + (c.z - h.z) * fz) + c.d / 2 <= h.d / 2 + 1e-9, `small house ${h.i}: inside lot depth`);
   }
   // (the swapped building: on its lot, fitted to the footprint it had)
   const swapped = L.fillers.filter((f) => f.id === target);
