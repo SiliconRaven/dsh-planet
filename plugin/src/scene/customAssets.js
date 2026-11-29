@@ -1,6 +1,7 @@
-import { Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, Euler, Matrix3, Matrix4, PlaneGeometry, Quaternion, Shape, ShapeGeometry, SphereGeometry, Vector3 } from "three";
+import { Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, Euler, Matrix3, Matrix4, PlaneGeometry, Quaternion, Shape, ShapeGeometry, ShapeUtils, SphereGeometry, Vector2, Vector3 } from "three";
 import { MAT, mergeParts, paint, tag, triCount } from "./geo.js";
 import { workHelpers } from "./stations.js";
+import { expandParametricBuilding, isParametricBuilding } from "../shared/parametricBuilding.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { SimplifyModifier } from "three/examples/jsm/modifiers/SimplifyModifier.js";
 
@@ -12,10 +13,211 @@ import { SimplifyModifier } from "three/examples/jsm/modifiers/SimplifyModifier.
 
 
 const MODEL_LIMIT = 20 * 1024 * 1024;
-const SHAPE_COST = { box: 12, cyl: 48, cone: 24, sphere: 168 };
+const SHAPE_COST = { box: 12, cyl: 48, cone: 24, sphere: 168, wedge: 8, gable: 8, arch: 68 };
 const finiteValue = n => Number.isFinite(n) && Number.isFinite(Math.fround(n));
+const vec2 = v => Array.isArray(v) && v.length === 2 && v.every(finiteValue);
 const vec3 = v => Array.isArray(v) && v.length === 3 && v.every(finiteValue);
 const fallbackSize = () => ({ w: 24, d: 24, h: 24 });
+
+function normalizeDoor(raw) {
+  if (raw == null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) throw Error("door 配置无效");
+  if (!vec3(raw.pos)) throw Error("door.pos 必须是 [x, y, z] 有限数值");
+  if (!finiteValue(raw.w) || raw.w <= 0 || raw.w > 200 || !finiteValue(raw.h) || raw.h <= 0 || raw.h > 200) {
+    throw Error("door.w 和 door.h 必须是 (0, 200] 毫米的有限正数");
+  }
+  if (raw.color !== undefined && !(typeof raw.color === "string" && /^#[0-9a-f]{6}$/i.test(raw.color))) {
+    throw Error("door.color 必须是 #rrggbb 格式");
+  }
+  if (raw.arch !== undefined && typeof raw.arch !== "boolean") {
+    throw Error("door.arch 必须是布尔值");
+  }
+  return {
+    pos: [raw.pos[0], raw.pos[1], raw.pos[2]],
+    w: raw.w,
+    h: raw.h,
+    ...(raw.color ? { color: raw.color } : {}),
+    ...(raw.arch ? { arch: true } : {}),
+  };
+}
+
+function polygonArea2(points) {
+  let area2 = 0;
+  for (let i = 0; i < points.length; i++) {
+    const [x0, z0] = points[i];
+    const [x1, z1] = points[(i + 1) % points.length];
+    area2 += x0 * z1 - x1 * z0;
+  }
+  return area2;
+}
+
+function makeFacetedGeometry(faces) {
+  const pos = [], nrm = [], uv = [], idx = [];
+  for (const { verts, uvs } of faces) {
+    const v0 = verts[0], v1 = verts[1], v2 = verts[2];
+    const ax = v1[0] - v0[0], ay = v1[1] - v0[1], az = v1[2] - v0[2];
+    const bx = v2[0] - v0[0], by = v2[1] - v0[1], bz = v2[2] - v0[2];
+    let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+    const base = pos.length / 3;
+    const defaultUvs = verts.length === 4 ? [[0, 0], [1, 0], [1, 1], [0, 1]] : [[0, 0], [1, 0], [1, 1]];
+    for (let i = 0; i < verts.length; i++) {
+      pos.push(verts[i][0], verts[i][1], verts[i][2]);
+      nrm.push(nx, ny, nz);
+      const t = uvs ? uvs[i] : defaultUvs[i];
+      uv.push(t[0], t[1]);
+    }
+    if (verts.length === 3) idx.push(base, base + 1, base + 2);
+    else if (verts.length === 4) idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  const g = new BufferGeometry();
+  g.setAttribute("position", new BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute("normal", new BufferAttribute(new Float32Array(nrm), 3));
+  g.setAttribute("uv", new BufferAttribute(new Float32Array(uv), 2));
+  g.setIndex(idx);
+  return g;
+}
+
+function buildWedgeGeometry() {
+  const A = [-0.5, -0.5, -0.5], B = [0.5, -0.5, -0.5];
+  const C = [-0.5, 0.5, -0.5], D = [0.5, 0.5, -0.5];
+  const E = [-0.5, -0.5, 0.5], F = [0.5, -0.5, 0.5];
+  return makeFacetedGeometry([
+    { verts: [A, B, F, E] }, // bottom (0, -1, 0)
+    { verts: [B, A, C, D] }, // back (0, 0, -1)
+    { verts: [E, F, D, C] }, // slope (0, +1, +1)
+    { verts: [A, E, C] },    // left (-1, 0, 0)
+    { verts: [F, B, D] },    // right (+1, 0, 0)
+  ]);
+}
+
+function buildGableGeometry() {
+  const BL = [-0.5, -0.5, -0.5], FL = [-0.5, -0.5, 0.5];
+  const BR = [0.5, -0.5, -0.5], FR = [0.5, -0.5, 0.5];
+  const BT = [0, 0.5, -0.5], FT = [0, 0.5, 0.5];
+  return makeFacetedGeometry([
+    { verts: [BL, BR, FR, FL] }, // bottom (0, -1, 0)
+    { verts: [BL, FL, FT, BT] }, // left slope (-X, +Y)
+    { verts: [FR, BR, BT, FT] }, // right slope (+X, +Y)
+    { verts: [FL, FR, FT] },     // front (0, 0, +1)
+    { verts: [BR, BL, BT] },     // back (0, 0, -1)
+  ]);
+}
+
+function buildExtrudeGeometry(rawPoints, h) {
+  const area2 = polygonArea2(rawPoints);
+  const pts = area2 >= 0 ? rawPoints : [...rawPoints].reverse();
+  const tris = ShapeUtils.triangulateShape(pts.map(([x, z]) => new Vector2(x, z)), []);
+  if (!tris.length) throw Error("extrude 顶点无法构成有效多边形");
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const [x, z] of pts) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  const spanX = Math.max(1e-6, maxX - minX), spanZ = Math.max(1e-6, maxZ - minZ);
+  const capUv = ([x, z]) => [(x - minX) / spanX, (z - minZ) / spanZ];
+  const hy = h * 0.5;
+  const faces = [];
+  for (const [a, b, c] of tris) {
+    const pa = pts[a], pb = pts[b], pc = pts[c];
+    // Top cap (+Y): reverse (a, b, c) -> (a, c, b) for upward normal in (X, Y, Z)
+    faces.push({
+      verts: [[pa[0], hy, pa[1]], [pc[0], hy, pc[1]], [pb[0], hy, pb[1]]],
+      uvs: [capUv(pa), capUv(pc), capUv(pb)],
+    });
+    // Bottom cap (-Y)
+    faces.push({
+      verts: [[pa[0], -hy, pa[1]], [pb[0], -hy, pb[1]], [pc[0], -hy, pc[1]]],
+      uvs: [capUv(pa), capUv(pb), capUv(pc)],
+    });
+  }
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, z0] = pts[i], [x1, z1] = pts[(i + 1) % pts.length];
+    faces.push({
+      verts: [[x0, -hy, z0], [x0, hy, z0], [x1, hy, z1], [x1, -hy, z1]],
+      uvs: [[0, 0], [0, 1], [1, 1], [1, 0]],
+    });
+  }
+  return makeFacetedGeometry(faces);
+}
+
+function buildArchGeometry(rawOpening = 0.62) {
+  const opening = Math.max(0.35, Math.min(0.82, rawOpening));
+  const r = opening * 0.5;
+  const yP = 0.36;
+  const yS = yP - r;
+  const z0 = -0.5, z1 = 0.5;
+  const faces = [];
+
+  // Left pier (x in [-0.5, -r], y in [-0.5, yS])
+  {
+    const x0 = -0.5, x1 = -r, y0 = -0.5, y1 = yS;
+    faces.push(
+      { verts: [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]] }, // front +Z
+      { verts: [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]] }, // back -Z
+      { verts: [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]] }, // left -X
+      { verts: [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]] }, // inner jamb +X
+      { verts: [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]] }, // bottom -Y
+    );
+  }
+  // Right pier (x in [r, 0.5], y in [-0.5, yS])
+  {
+    const x0 = r, x1 = 0.5, y0 = -0.5, y1 = yS;
+    faces.push(
+      { verts: [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]] }, // front +Z
+      { verts: [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]] }, // back -Z
+      { verts: [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]] }, // right +X
+      { verts: [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]] }, // inner jamb -X
+      { verts: [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]] }, // bottom -Y
+    );
+  }
+
+  // Semicircular arch spandrel (N = 6 segments -> 68 total triangles, watertight manifold)
+  const N = 6;
+  const inner = [];
+  for (let i = 0; i <= N; i++) {
+    const theta = Math.PI * (1 - i / N);
+    inner.push([Math.cos(theta) * r, yS + Math.sin(theta) * r]);
+  }
+  const outer = [
+    [-0.5, yS],
+    [-0.5, 0.5],
+    [-0.25, 0.5],
+    [0, 0.5],
+    [0.25, 0.5],
+    [0.5, 0.5],
+    [0.5, yS],
+  ];
+  const uvXY = ([x, y]) => [x + 0.5, y + 0.5];
+  for (let i = 0; i < N; i++) {
+    const A0 = inner[i], A1 = inner[i + 1];
+    const O0 = outer[i], O1 = outer[i + 1];
+    // Front spandrel (+Z)
+    faces.push({
+      verts: [[O0[0], O0[1], z1], [A0[0], A0[1], z1], [A1[0], A1[1], z1], [O1[0], O1[1], z1]],
+      uvs: [uvXY(O0), uvXY(A0), uvXY(A1), uvXY(O1)],
+    });
+    // Back spandrel (-Z)
+    faces.push({
+      verts: [[O1[0], O1[1], z0], [A1[0], A1[1], z0], [A0[0], A0[1], z0], [O0[0], O0[1], z0]],
+      uvs: [uvXY(O1), uvXY(A1), uvXY(A0), uvXY(O0)],
+    });
+    // Curved intrados (underside of arch)
+    faces.push({
+      verts: [[A0[0], A0[1], z0], [A1[0], A1[1], z0], [A1[0], A1[1], z1], [A0[0], A0[1], z1]],
+      uvs: [[i / N, 0], [(i + 1) / N, 0], [(i + 1) / N, 1], [i / N, 1]],
+    });
+    // Outer spandrel perimeter (left upper, top, right upper)
+    faces.push({
+      verts: [[O0[0], O0[1], z0], [O0[0], O0[1], z1], [O1[0], O1[1], z1], [O1[0], O1[1], z0]],
+      uvs: [[0, 0], [1, 0], [1, 1], [0, 1]],
+    });
+  }
+  return makeFacetedGeometry(faces);
+}
 
 function ensureIndex(g) {
   if (!g.index) g.setIndex(new BufferAttribute(Uint32Array.from({ length: g.attributes.position.count }, (_, i) => i), 1));
@@ -35,7 +237,7 @@ function remapGlassUv(g) {
   g.setAttribute("uv", new BufferAttribute(out, 2));
 }
 
-function basicPart(g, hex, mat) {
+function basicPart(g, hex, mat, lines = false) {
   ensureIndex(g);
   paint(g, hex);
   const channel = mat === "toon" ? "toon" : "glass";
@@ -45,18 +247,22 @@ function basicPart(g, hex, mat) {
     const lit = mat === "glow" ? 4 : mat === "window" ? 1 : 0;
     g.setAttribute("aLit", new BufferAttribute(new Float32Array(g.attributes.position.count).fill(lit), 1));
   }
-  return { geometry: g, channel };
+  return { geometry: g, channel, lines: channel === "toon" && !!lines };
 }
 
 function mergeChannel(parts, channel) {
   const group = [];
+  const hasLines = channel === "toon" && parts.some((p) => p.channel === "toon" && p.lines);
   for (const part of parts) {
     if (part.channel !== channel) continue;
     const g = ensureIndex(part.geometry);
     if (!g.attributes.normal) g.computeVertexNormals();
     const allowed = channel === "toon" ? ["position", "normal", "color"] : ["position", "normal", "color", "uv", "aLit"];
     for (const name of Object.keys(g.attributes)) if (!allowed.includes(name)) g.deleteAttribute(name);
-    if (channel === "toon") tag(g, MAT.wall, null);
+    if (channel === "toon") {
+      tag(g, MAT.wall, null);
+      if (hasLines) g.setAttribute("aLine", new BufferAttribute(new Float32Array(g.attributes.position.count).fill(part.lines ? 1 : 0), 1));
+    }
     group.push(g);
   }
   return mergeParts(group);
@@ -174,12 +380,24 @@ const SOLID_STEP = 4, SOLID_HEAD = 30, SOLID_CELL = 6;
 export function solidsOf(blocks) {
   const boxes = [];
   const m = new Matrix4(), q = new Quaternion(), e = new Euler(), at = new Vector3(), sz = new Vector3(), c = new Vector3();
-  for (const { size, pos, rot } of blocks) {
-    m.compose(at.fromArray(pos), q.setFromEuler(e.set(rot[0], rot[1], rot[2], "XYZ")), sz.fromArray(size));
+  for (const block of blocks) {
+    const { size, pos, rot } = block;
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (const a of [-0.5, 0.5]) for (const b of [-0.5, 0.5]) for (const d of [-0.5, 0.5]) {
-      c.set(a, b, d).applyMatrix4(m);
-      x0 = Math.min(x0, c.x); x1 = Math.max(x1, c.x); y0 = Math.min(y0, c.y); y1 = Math.max(y1, c.y); z0 = Math.min(z0, c.z); z1 = Math.max(z1, c.z);
+    if (block.shape === "extrude" && Array.isArray(block.points)) {
+      m.compose(at.fromArray(pos), q.setFromEuler(e.set(rot[0], rot[1], rot[2], "XYZ")), sz.set(1, 1, 1));
+      const hy = block.h * 0.5;
+      for (const [px, pz] of block.points) {
+        for (const py of [-hy, hy]) {
+          c.set(px, py, pz).applyMatrix4(m);
+          x0 = Math.min(x0, c.x); x1 = Math.max(x1, c.x); y0 = Math.min(y0, c.y); y1 = Math.max(y1, c.y); z0 = Math.min(z0, c.z); z1 = Math.max(z1, c.z);
+        }
+      }
+    } else {
+      m.compose(at.fromArray(pos), q.setFromEuler(e.set(rot[0], rot[1], rot[2], "XYZ")), sz.fromArray(size));
+      for (const a of [-0.5, 0.5]) for (const b of [-0.5, 0.5]) for (const d of [-0.5, 0.5]) {
+        c.set(a, b, d).applyMatrix4(m);
+        x0 = Math.min(x0, c.x); x1 = Math.max(x1, c.x); y0 = Math.min(y0, c.y); y1 = Math.max(y1, c.y); z0 = Math.min(z0, c.z); z1 = Math.max(z1, c.z);
+      }
     }
     if (y1 <= SOLID_STEP || y0 >= SOLID_HEAD || ![x0, x1, z0, z1].every(Number.isFinite)) continue;
     boxes.push([x0, x1, z0, z1]);
@@ -213,49 +431,101 @@ export function solidsOf(blocks) {
   }));
 }
 
-/** Convert the four v2 block shapes without moving the authored origin. The two channels are
- * indexed BufferGeometry templates or null. Invalid input returns the drawable placeholder. */
+/** Convert block shapes (box, cyl, cone, sphere, wedge, gable, arch, extrude) without moving the authored origin.
+ * The two channels are indexed BufferGeometry templates or null. Invalid input returns the drawable placeholder. */
 export function blocksToGeometry(model, options) {
   const parts = [], primitives = new Map();
+  let blocks, door = null;
   try {
+    if (isParametricBuilding(model)) model = expandParametricBuilding(model);
     if (!Array.isArray(model?.parts) || !model.parts.length || model.parts.length > 2000) throw Error("积木模型需要 1–2000 个部件");
+    if (model.lines !== undefined && typeof model.lines !== "boolean") throw Error("模型的 lines 必须是布尔值");
+    if (model.outline !== undefined && typeof model.outline !== "boolean") throw Error("模型的 outline 必须是布尔值");
+    door = normalizeDoor(model.door);
+    const defaultLines = Boolean(model.lines ?? model.outline ?? false);
     const wall = options?.pal?.wall;
     const fallback = Number.isInteger(wall) && wall >= 0 && wall <= 0xffffff ?
       "#" + wall.toString(16).padStart(6, "0") : wall ?? "#ffffff";
     const transform = new Matrix4(), position = new Vector3(), scale = new Vector3(), q = new Quaternion(), rotation = new Euler();
     let total = 0;
-    const blocks = model.parts.map(block => {
-      if (!block || !Object.hasOwn(SHAPE_COST, block.shape)) throw Error("未知的积木形状");
+    blocks = model.parts.map(block => {
+      if (!block) throw Error("未知的积木形状");
       const { shape, size, pos = [0, 0, 0], rot = [0, 0, 0], color = fallback, mat = "toon" } = block;
-      if (!vec3(size) || size.some(n => n <= 0) || !vec3(pos) || !vec3(rot)) throw Error("积木的尺寸、位置或角度无效");
+      if (block.lines !== undefined && typeof block.lines !== "boolean") throw Error("积木的 lines 必须是布尔值");
+      const lines = block.lines !== undefined ? block.lines : defaultLines;
+      if (!vec3(pos) || !vec3(rot)) throw Error("积木的尺寸、位置或角度无效");
       if (!(typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)) || !["toon", "glass", "window", "glow"].includes(mat)) throw Error("积木的颜色或材质无效");
+      if (shape === "extrude") {
+        const pts = block.points;
+        if (!Array.isArray(pts) || pts.length < 3 || pts.length > 24 || !pts.every(vec2)) throw Error("extrude 需要 3–24 个有效 [x, z] 顶点");
+        if (Math.abs(polygonArea2(pts)) <= 1e-3) throw Error("extrude 顶点面积不能为零");
+        if (size !== undefined && (!vec3(size) || size.some(n => n <= 0))) throw Error("积木的尺寸、位置或角度无效");
+        const h = block.h ?? size?.[1];
+        if (!finiteValue(h) || h <= 0) throw Error("extrude 需要正的高度 h");
+        total += pts.length * 4;
+        if (total > 200_000) throw Error("积木模型超过 20 万个三角形");
+        return { shape, points: pts, h, pos, rot, color, mat, lines };
+      }
+      if (!Object.hasOwn(SHAPE_COST, shape)) throw Error("未知的积木形状");
+      if (!vec3(size) || size.some(n => n <= 0)) throw Error("积木的尺寸、位置或角度无效");
+      let opening = 0.62;
+      if (shape === "arch" && block.opening !== undefined) {
+        if (!finiteValue(block.opening)) throw Error("arch.opening 无效");
+        opening = Math.max(0.35, Math.min(0.82, block.opening));
+      }
       total += SHAPE_COST[shape];
       if (total > 200_000) throw Error("积木模型超过 20 万个三角形");
-      return { shape, size, pos, rot, color, mat };
+      return { shape, size, pos, rot, color, mat, lines, ...(shape === "arch" ? { opening } : {}) };
     });
-    // Reuse the four primitive topologies, including on the bounds-only path.
+    // Reuse primitive topologies, including on the bounds-only path.
     let primitive;
     const P = workHelpers(g => { primitive = g; }, () => { }, () => { }, 1);
     const bounds = new Box3(), point = new Vector3(), weights = new Map();
-    for (const { shape, size, pos, rot, color, mat } of blocks) {
-      let base = primitives.get(shape);
+    for (const block of blocks) {
+      const { shape, size, pos, rot, color, mat, lines } = block;
+      position.fromArray(pos);
+      q.setFromEuler(rotation.set(rot[0], rot[1], rot[2], "XYZ"));
+      if (shape === "extrude") {
+        scale.set(1, 1, 1);
+        transform.compose(position, q, scale);
+        if (total > 60_000) {
+          let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+          const hy = block.h * 0.5;
+          for (const [px, pz] of block.points) {
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (pz < minZ) minZ = pz;
+            if (pz > maxZ) maxZ = pz;
+            for (const py of [-hy, hy]) bounds.expandByPoint(point.set(px, py, pz).applyMatrix4(transform));
+          }
+          const dx = maxX - minX, dz = maxZ - minZ, hex = color.toLowerCase();
+          weights.set(hex, (weights.get(hex) ?? 0) + dx * dz + (dx + dz) * block.h);
+        } else {
+          const g = buildExtrudeGeometry(block.points, block.h).applyMatrix4(transform);
+          parts.push(basicPart(g, color, mat, lines));
+        }
+        continue;
+      }
+      const primKey = shape === "arch" ? `arch:${Math.round(block.opening * 1000)}` : shape;
+      let base = primitives.get(primKey);
       if (!base) {
         if (shape === "box") P.box(1, 1, 1, 0, 0, 0, color);
         else if (shape === "sphere") primitive = new SphereGeometry(.5, 12, 8);
+        else if (shape === "wedge") primitive = buildWedgeGeometry();
+        else if (shape === "gable") primitive = buildGableGeometry();
+        else if (shape === "arch") primitive = buildArchGeometry(block.opening);
         else P.cyl(shape === "cone" ? 0 : .5, .5, 1, 0, 0, 0, color, { seg: 12 });
         base = primitive;
-        primitives.set(shape, base);
+        primitives.set(primKey, base);
       }
-      position.fromArray(pos);
       scale.fromArray(size);
-      q.setFromEuler(rotation.set(rot[0], rot[1], rot[2], "XYZ"));
       transform.compose(position, q, scale);
       if (total > 60_000) {
         const p = base.attributes.position;
         for (let i = 0; i < p.count; i++)bounds.expandByPoint(point.fromBufferAttribute(p, i).applyMatrix4(transform));
         const [x, y, z] = size, hex = color.toLowerCase();
         weights.set(hex, (weights.get(hex) ?? 0) + x * y + x * z + y * z);
-      } else parts.push(basicPart(base.clone().applyMatrix4(transform), color, mat));
+      } else parts.push(basicPart(base.clone().applyMatrix4(transform), color, mat, lines));
     }
     if (total > 60_000) {
       let bestColor = fallback, bestWeight = -1;
@@ -263,13 +533,13 @@ export function blocksToGeometry(model, options) {
         bestWeight = n;
         bestColor = hex;
       }
-      return { ...boundsResult(bounds, bestColor, total, false), solids: solidsOf(blocks) };
+      return { ...boundsResult(bounds, bestColor, total, false), solids: solidsOf(blocks), ...(door ? { door } : {}) };
     }
   } catch (error) {
     for (const p of parts) p.geometry.dispose();
     return placeholder(error);
   } finally { for (const g of primitives.values()) g.dispose(); }
-  try { return { ...finishAsset(parts, false), solids: solidsOf(model.parts.map(({ size, pos = [0, 0, 0], rot = [0, 0, 0] }) => ({ size, pos, rot }))) }; } catch (error) { return placeholder(error); }
+  try { return { ...finishAsset(parts, false), solids: solidsOf(blocks), ...(door ? { door } : {}) }; } catch (error) { return placeholder(error); }
 }
 
 const glbRequests = new Map();
@@ -945,14 +1215,14 @@ function clusterAssetPart(part, resolution) {
     reduced.dispose();
     return part;
   }
-  return { geometry: reduced, channel };
+  return { geometry: reduced, channel, lines: part.lines };
 }
 
 function trimSmallAssetParts(parts, originals, triangleCount) {
   // r170 repeatedly scans all vertices and drops aLit. Only use it to trim a small residual on toon parts.
   let attempts = 0;
   for (let i = 0; i < parts.length && triangleCount > ASSET_FULL_LIMIT && attempts < 2; i++) {
-    const { geometry, channel } = parts[i];
+    const { geometry, channel, lines } = parts[i];
     const vertices = geometry.attributes.position.count;
     const shortfall = triangleCount - ASSET_FULL_LIMIT;
     if (channel !== "toon" || vertices < 48 || vertices > 384 || geometry.index.count > 1536 || shortfall > 48) continue;
@@ -972,7 +1242,7 @@ function trimSmallAssetParts(parts, originals, triangleCount) {
     catch { continue; }
     reduced.computeBoundingBox();
     if (reduced.index.count && reduced.index.count < geometry.index.count && reduced.boundingBox.equals(geometry.boundingBox)) {
-      parts[i] = { geometry: reduced, channel };
+      parts[i] = { geometry: reduced, channel, lines };
       triangleCount -= (geometry.index.count - reduced.index.count) / 3;
       if (!originals.has(geometry)) geometry.dispose();
     } else reduced.dispose();
@@ -1045,21 +1315,22 @@ function applyAssetBudget(parts, bounds) {
 
 // Quantize only the island-batch adapter. The immutable GLB geometry itself retains its vertex colours.
 const emissionTemplates = new WeakMap();
-const MAX_PAINT_GROUPS = 12;
+const MAX_PAINT_GROUPS = 24;
 
 function emissionGroups(result) {
   const materials = new Map(), colour = new Color();
   for (const channel of ["toon", "glass"]) {
     const geo = result[channel];
     if (!geo) continue;
-    const idx = geo.index, rgb = geo.attributes.color, lights = geo.attributes.aLit;
+    const idx = geo.index, rgb = geo.attributes.color, lights = geo.attributes.aLit, linesAttr = geo.attributes.aLine;
     for (let i = 0; i < idx.count; i += 3) {
       const a = idx.getX(i), b = idx.getX(i + 1), c = idx.getX(i + 2);
       const lit = lights ? Math.round((lights.getX(a) + lights.getX(b) + lights.getX(c)) / 3) : 0;
-      const material = channel + lit;
+      const lines = channel === "toon" && linesAttr ? ((linesAttr.getX(a) + linesAttr.getX(b) + linesAttr.getX(c)) >= 1.5) : false;
+      const material = channel + lit + (lines ? ":L" : "");
       let m = materials.get(material);
       if (!m) {
-        m = { geo, channel, lit, bins: new Map(), paints: [] };
+        m = { geo, channel, lit, lines, bins: new Map(), paints: [] };
         materials.set(material, m);
       }
       colour.setRGB((rgb.getX(a) + rgb.getX(b) + rgb.getX(c)) / 3, (rgb.getY(a) + rgb.getY(b) + rgb.getY(c)) / 3, (rgb.getZ(a) + rgb.getZ(b) + rgb.getZ(c)) / 3);
@@ -1124,7 +1395,7 @@ function emissionGroups(result) {
         for (const [old, v] of used) for (let k = 0; k < src.itemSize; k++)values[v * src.itemSize + k] = src.getComponent(old, k);
         g.setAttribute(name, new BufferAttribute(values, src.itemSize));
       }
-      groups.push({ geometry: g, color: m.paints[j].color.getHex(), channel: m.channel, lit: m.lit });
+      groups.push({ geometry: g, color: m.paints[j].color.getHex(), channel: m.channel, lit: m.lit, lines: m.lines });
     }
   }
   return groups;
@@ -1147,7 +1418,7 @@ export function emitAsset(result, put, glass, opts) {
       const owned = g.geometry.clone();
       owned.userData = {};
       if (g.channel === "glass") glass(owned, g.color, g.lit);
-      else put(owned, g.color, mat, uv, opt);
+      else put(owned, g.color, mat, uv, g.lines && opt.lines === undefined ? { ...opt, lines: true } : opt);
     }
     return { ok: result.ok, groups: groups.length, ...(result.ok ? {} : { error: result.error }) };
   } catch (error) { return { ok: false, error: error instanceof Error ? error.message : "模型输出失败" }; }

@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { lstat, mkdir, mkdtemp, open, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
 import { inspectGlb } from "./host-glb.js";
+import { expandParametricBuilding, isParametricBuilding } from "./host-parametric.js";
 import { atomicWriteJson } from "./host-summary-store.js";
 
 const MiB = 1024 * 1024;
@@ -35,13 +36,39 @@ function assetTags(values) {
   return [...tags];
 }
 
+function normalizeDoor(raw) {
+  if (raw == null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) throw Error("door 配置无效");
+  if (!vector(raw.pos, 3)) throw Error("door.pos 必须是 [x, y, z] 有限数值");
+  const finitePos = (n) => Number.isFinite(n) && Number.isFinite(Math.fround(n)) && n > 0 && n <= 200;
+  if (!finitePos(raw.w) || !finitePos(raw.h)) throw Error("door.w 和 door.h 必须是 (0, 200] 毫米的有限正数");
+  if (raw.color !== undefined && (typeof raw.color !== "string" || !/^#[\da-f]{6}$/i.test(raw.color))) {
+    throw Error("door.color 必须是 #rrggbb 格式");
+  }
+  if (raw.arch !== undefined && typeof raw.arch !== "boolean") {
+    throw Error("door.arch 必须是布尔值");
+  }
+  return {
+    pos: [raw.pos[0], raw.pos[1], raw.pos[2]],
+    w: raw.w,
+    h: raw.h,
+    ...(raw.color ? { color: raw.color } : {}),
+    ...(raw.arch ? { arch: true } : {}),
+  };
+}
+
 function assetMetadata(raw, id) {
   if (raw?.id !== id || !Object.hasOwn(MODEL_FILE, raw.type) || !vector(raw.size, 3) || raw.size.some(n => n < 0) ||
     !Number.isSafeInteger(raw.triangles) || raw.triangles < 0 || raw.triangles > 200_000 || !Number.isFinite(raw.at)) return null;
+  let door = null;
+  if (raw.door != null) {
+    try { door = normalizeDoor(raw.door); } catch { door = null; }
+  }
   return {
     id, name: label(raw.name, 128), type: raw.type, size: raw.size, triangles: raw.triangles,
     by: label(raw.by, 220), at: raw.at, url: modelUrl(id, raw.type),
     ai: !Object.hasOwn(raw, "ai") || raw.ai === true, tags: assetTags(raw.tags) ?? [],
+    ...(door ? { door } : {}),
   };
 }
 
@@ -50,10 +77,36 @@ const round2 = (n) => {
   return r === 0 ? 0 : r;
 };
 
-function partBox({ pos, rot, size }) {
-  // Three's default Euler order is XYZ. Project the half-extents onto each world axis.
+function polygonArea2(points) {
+  let area2 = 0;
+  for (let i = 0; i < points.length; i++) {
+    const [x0, z0] = points[i];
+    const [x1, z1] = points[(i + 1) % points.length];
+    area2 += x0 * z1 - x1 * z0;
+  }
+  return area2;
+}
+
+function partBox(part) {
+  const { pos, rot } = part;
+  // Three's default Euler order is XYZ.
   const [a, b, c] = rot.map(Math.cos), [u, v, w] = rot.map(Math.sin);
   const rows = [[b * c, -b * w, v], [a * w + u * v * c, a * c - u * v * w, -u * b], [u * w - a * v * c, u * c + a * v * w, a * b]];
+  if (part.shape === "extrude") {
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    const hy = part.h / 2;
+    for (const [px, pz] of part.points) {
+      for (const py of [-hy, hy]) {
+        for (let j = 0; j < 3; j++) {
+          const val = pos[j] + rows[j][0] * px + rows[j][1] * py + rows[j][2] * pz;
+          if (val < min[j]) min[j] = val;
+          if (val > max[j]) max[j] = val;
+        }
+      }
+    }
+    return { min, max };
+  }
+  const { size } = part;
   const min = [0, 0, 0], max = [0, 0, 0];
   rows.forEach((row, j) => {
     const radius = row.reduce((sum, m, k) => sum + Math.abs(m) * size[k] / 2, 0);
@@ -118,22 +171,59 @@ function blockGeometryStats(parts) {
 }
 
 export function inspectBlocks(raw) {
+  let parametric = null;
+  if (isParametricBuilding(raw)) {
+    raw = expandParametricBuilding(raw);
+    parametric = raw.parametric ?? true;
+  }
   if (!Array.isArray(raw?.parts) || !raw.parts.length) throw Error("积木模型需要 1–2000 个 parts");
   if (raw.parts.length > 2000) throw tooLarge("积木模型需要 1–2000 个 parts");
-  // The client uses 12 radial segments for cylinders and cones, 12 × 8 for spheres.
-  const costs = { box: 12, cyl: 48, cone: 24, sphere: 168 };
+  if (raw.lines !== undefined && typeof raw.lines !== "boolean") throw Error("模型的 lines 必须是布尔值");
+  if (raw.outline !== undefined && typeof raw.outline !== "boolean") throw Error("模型的 outline 必须是布尔值");
+  const door = normalizeDoor(raw.door);
+  // The client uses 12 radial segments for cylinders and cones, 12 × 8 for spheres, 8 tris for wedge/gable, 68 for arch.
+  const costs = { box: 12, cyl: 48, cone: 24, sphere: 168, wedge: 8, gable: 8, arch: 68 };
   let triangles = 0;
   const parts = raw.parts.map((p, i) => {
-    if (!p || !Object.hasOwn(costs, p.shape)) throw Error(`第 ${i + 1} 块的 shape 无效`);
-    const { shape, size, pos = [0, 0, 0], rot = [0, 0, 0], color = "#ffffff", mat = "toon" } = p;
-    if (!vector(size, 3) || size.some(n => n <= 0) || !vector(pos, 3) || !vector(rot, 3)) throw Error(`第 ${i + 1} 块的尺寸、位置或角度无效`);
+    if (!p) throw Error(`第 ${i + 1} 块的 shape 无效`);
+    const { shape, size, pos = [0, 0, 0], rot = [0, 0, 0], color = "#ffffff", mat = "toon", lines } = p;
+    if (!vector(pos, 3) || !vector(rot, 3)) throw Error(`第 ${i + 1} 块的尺寸、位置或角度无效`);
     if (typeof color !== "string" || !/^#[\da-f]{6}$/i.test(color) || !["toon", "glass", "window", "glow"].includes(mat)) throw Error(`第 ${i + 1} 块的颜色或材质无效`);
+    if (lines !== undefined && typeof lines !== "boolean") throw Error(`第 ${i + 1} 块的 lines 必须是布尔值`);
+    if (shape === "extrude") {
+      const pts = p.points;
+      if (!Array.isArray(pts) || pts.length < 3 || pts.length > 24 || !pts.every(pt => vector(pt, 2))) {
+        throw Error(`第 ${i + 1} 块的 extrude 需要 3–24 个 [x, z] 顶点`);
+      }
+      if (Math.abs(polygonArea2(pts)) <= 1e-3) throw Error(`第 ${i + 1} 块的 extrude 多边形面积不能为零`);
+      if (size !== undefined && (!vector(size, 3) || size.some(n => n <= 0))) throw Error(`第 ${i + 1} 块的尺寸、位置或角度无效`);
+      const h = p.h ?? size?.[1];
+      if (!Number.isFinite(h) || !Number.isFinite(Math.fround(h)) || h <= 0) throw Error(`第 ${i + 1} 块的 extrude 需要正的高度 h`);
+      triangles += pts.length * 4;
+      const out = { shape, points: pts.map(([x, z]) => [x, z]), h, pos, rot, color, mat };
+      if (size !== undefined) out.size = size;
+      if (lines !== undefined) out.lines = lines;
+      return out;
+    }
+    if (!Object.hasOwn(costs, shape)) throw Error(`第 ${i + 1} 块的 shape 无效`);
+    if (!vector(size, 3) || size.some(n => n <= 0)) throw Error(`第 ${i + 1} 块的尺寸、位置或角度无效`);
     triangles += costs[shape];
-    return { shape, size, pos, rot, color, mat };
+    const out = { shape, size, pos, rot, color, mat };
+    if (shape === "arch" && p.opening !== undefined) {
+      if (!Number.isFinite(p.opening) || !Number.isFinite(Math.fround(p.opening))) throw Error(`第 ${i + 1} 块的 arch.opening 无效`);
+      out.opening = Math.max(0.35, Math.min(0.82, p.opening));
+    }
+    if (lines !== undefined) out.lines = lines;
+    return out;
   });
   if (triangles > 200_000) throw tooLarge("模型超过 20 万个三角形");
   const { size, bounds, warnings } = blockGeometryStats(parts);
-  return { model: { parts }, size, triangles, bounds, warnings };
+  const model = { parts };
+  if (raw.lines !== undefined) model.lines = raw.lines;
+  if (raw.outline !== undefined) model.outline = raw.outline;
+  if (door) model.door = door;
+  if (parametric) model.parametric = parametric;
+  return { model, size, triangles, bounds, warnings, ...(door ? { door } : {}), ...(parametric ? { parametric } : {}) };
 }
 
 function modelName(value) {
@@ -235,6 +325,7 @@ export function createAssetHost(storeDir, { now = Date.now, warn, hideUncommitte
     return {
       id, name, type, size: info.size, triangles: info.triangles, by: label(by, 220) || "user", at: now(),
       url: modelUrl(id, type), ai: true, tags: [],
+      ...(info.door ? { door: info.door } : {}),
     };
   }
 
@@ -443,6 +534,8 @@ export function createAssetHost(storeDir, { now = Date.now, warn, hideUncommitte
           ai: current.ai,
           tags: current.tags,
         };
+        if (info.door) nextRaw.door = info.door;
+        else delete nextRaw.door;
         if (Buffer.byteLength(JSON.stringify(nextRaw, null, 2), "utf8") > META_LIMIT) throw Error("invalid asset metadata");
 
         const tempModel = join(folder, `.updating-${randomUUID()}`);

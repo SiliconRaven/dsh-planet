@@ -56,7 +56,7 @@ test("view emits DSH image attachments in camera order and enforces per-session 
   const first = await f.ask({});
   assert.deepEqual(f.saved.map(i => i.data[0]), [0, 1, 2]);
   assert.deepEqual(f.tool.output.render({}, first).map(block => block.type), ["text", "image", "image", "image"]);
-  for (let i = 1; i < 6; i++) await f.ask({ angles: 1 });
+  for (let i = 1; i < 15; i++) await f.ask({ angles: 1 });
   assert.match((await f.ask({})).text, /每分钟最多/);
   assert.equal((await f.ask({ angles: 4 }, "other")).images.length, 4);
   time = 60000;

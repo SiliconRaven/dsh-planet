@@ -541,23 +541,23 @@ test("preset mutations and blueprint application use the same sliding session qu
     ["planet_preset_apply", applyArgs], ["planet_preset_delete", deleteArgs],
   ];
   const run = ([name, args], exec = same) => app.run(name, args, exec);
-  await Promise.all(writes.map((item) => run(item)));
+  await Promise.all(Array.from({ length: 6 }, () => writes).flat().map((item) => run(item)));
   const invalid = await run(["planet_preset_save", { name: "no source" }]);
   assert.equal(invalid.ok, false, "invalid attempts still consume quota");
   app.at(30_000);
   await Promise.all([...writes, writes[0]].map((item) => run(item)));
-  assert.equal(app.calls.filter(([kind]) => kind !== "findPreset").length, 9);
+  assert.equal(app.calls.filter(([kind]) => kind !== "findPreset").length, 29);
   const serviceCalls = app.calls.length;
   app.at(59_999);
   for (const item of writes) {
     const limited = await run(item);
     assert.equal(limited.ok, false);
-    assert.match(limited.errors[0], /合计每分钟最多 10 次/);
+    assert.match(limited.errors[0], /合计每分钟最多 30 次/);
   }
   assert.equal(app.calls.length, serviceCalls, "rate-limited writes never reach the selected services");
   assert.deepEqual(await run(["planet_presets", {}]), app.saved);
   assert.equal((await run(writes[2], presetToolContext("independent"))).ok, true);
   app.at(60_000);
-  for (const item of [...writes, writes[0]]) assert.equal((await run(item)).ok, true);
-  assert.match((await run(writes[0])).errors[0], /合计每分钟最多 10 次/);
+  for (const item of Array.from({ length: 6 }, () => writes).flat().concat([writes[0]])) assert.equal((await run(item)).ok, true);
+  assert.match((await run(writes[0])).errors[0], /合计每分钟最多 30 次/);
 });

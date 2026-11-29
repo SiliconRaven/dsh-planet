@@ -3,9 +3,17 @@
 export function* assetReferences(blueprint) {
   if (!blueprint) return;
   const houses = blueprint.replace?.houses;
-  const houseRefs = typeof houses === "string"
-    ? [houses]
-    : (houses && typeof houses === "object" && !Array.isArray(houses) ? Object.values(houses) : []);
+  const houseRefs = [];
+  if (typeof houses === "string") {
+    houseRefs.push(houses);
+  } else if (Array.isArray(houses)) {
+    houseRefs.push(...houses);
+  } else if (houses && typeof houses === "object") {
+    for (const val of Object.values(houses)) {
+      if (typeof val === "string") houseRefs.push(val);
+      else if (Array.isArray(val)) houseRefs.push(...val);
+    }
+  }
   const refs = [
     blueprint.landmark,
     ...houseRefs,
@@ -31,6 +39,18 @@ export function* assetReferences(blueprint) {
   for (const vignette of blueprint.vignettes ?? []) {
     for (const part of vignette?.parts ?? []) {
       if (typeof part?.model === "string") yield part.model.trim();
+    }
+  }
+  if (blueprint.template?.blocks && typeof blueprint.template.blocks === "object") {
+    for (const block of Object.values(blueprint.template.blocks)) {
+      for (const item of block?.items ?? []) {
+        if (typeof item?.model === "string") yield item.model.trim();
+      }
+    }
+  }
+  if (blueprint.lots && typeof blueprint.lots === "object") {
+    for (const lot of Object.values(blueprint.lots)) {
+      if (typeof lot?.model === "string") yield lot.model.trim();
     }
   }
 }

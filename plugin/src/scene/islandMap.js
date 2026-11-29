@@ -107,7 +107,7 @@ function sampleLots(L, plaza, step) {
   };
   for (const lot of L.plan?.lots ?? []) {
     if (free.length === limit) break;
-    if (lot.use == null || lot.use === "void") accept(lot, `地块 ${lot.id}`);
+    if (lot.use == null || lot.use === "void") accept(lot, `地块 ${lot.id}${lot.lotKey ? ` [${lot.lotKey}]` : ""}`);
   }
   const samples = [];
   for (let q = -16; q <= 16; q += 4) for (let p = -16; p <= 16; p += 4) samples.push([p, q]);
@@ -284,22 +284,29 @@ function enrichBuildingScale(L, b, assetById) {
   let w = b.w, d = b.d, h = b.h;
   let name = b.name;
   let modelId = b.modelId;
+  let lotKey = null;
+  let reason = null;
 
   if (b.kind === "house") {
     const src = (L.houses ?? []).find((item) => item.i === b.houseIndex);
-    if (src?.custom) {
-      isAi = Boolean(src.custom.isAi || isUuidAsset(src.custom.id) || isUuidAsset(b.assetId));
-      if (finite(src.custom.k)) k = src.custom.k;
-      if (finite(src.custom.w)) w = src.custom.w;
-      if (finite(src.custom.d)) d = src.custom.d;
-      if (finite(src.custom.h)) h = src.custom.h;
-      if (src.custom.id) modelId = src.custom.id;
-      const asset = assetById.get(src.custom.id ?? b.assetId);
-      if (asset?.name) name = `${b.name}[${asset.name}]`;
+    if (src) {
+      lotKey = src.lotKey ?? null;
+      if (src.custom) {
+        isAi = Boolean(src.custom.isAi || isUuidAsset(src.custom.id) || isUuidAsset(b.assetId));
+        if (finite(src.custom.k)) k = src.custom.k;
+        if (finite(src.custom.w)) w = src.custom.w;
+        if (finite(src.custom.d)) d = src.custom.d;
+        if (finite(src.custom.h)) h = src.custom.h;
+        if (src.custom.id) modelId = src.custom.id;
+        const asset = assetById.get(src.custom.id ?? b.assetId);
+        if (asset?.name) name = `${b.name}[${asset.name}]`;
+      }
     }
   } else if (b.kind === "filler") {
     const src = (L.fillers ?? []).find((f) => Math.abs(f.x - b.x) < 1e-6 && Math.abs(f.z - b.z) < 1e-6 && (f.id ?? "block") === b.modelId);
     if (src) {
+      lotKey = src.lotKey ?? null;
+      reason = src.reason ?? (src.anchor ? `锚点:${src.anchorAt ?? ""}` : src.fromTemplate ? `模板:${src.templateId ?? ""}` : "默认填充");
       isAi = Boolean(src.isAi || isUuidAsset(src.id) || isUuidAsset(b.assetId));
       if (finite(src.k)) k = src.k;
       if (finite(src.w)) w = src.w;
@@ -320,7 +327,7 @@ function enrichBuildingScale(L, b, assetById) {
       if (finite(src.h)) h = src.h;
     }
   }
-  return { ...b, name, modelId, isAi, k, scale: k, actualW: w, actualD: d, actualH: h };
+  return { ...b, name, modelId, lotKey, reason, isAi, k, scale: k, actualW: w, actualD: d, actualH: h };
 }
 
 /** Text map and plot rows, in the same island-local coordinates accepted by blueprint placements. */
@@ -361,6 +368,8 @@ export function formatIslandMap(L, { assets, blueprint } = {}) {
   out.push(`建筑 ${occupied.length} 座`);
   for (const b of occupied) {
     const id = b.kind === "placement" && b.placementIndex !== null ? ` placements[${b.placementIndex}]` : "";
+    const lotTag = b.lotKey ? ` [${b.lotKey}]` : "";
+    const reasonTag = b.reason ? `  原因:${b.reason}` : "";
     let scaleSuffix = "";
     if (b.isAi) {
       const k = finite(b.k) ? b.k : 1;
@@ -369,7 +378,7 @@ export function formatIslandMap(L, { assets, blueprint } = {}) {
       const hMm = Math.round((finite(b.actualH) ? b.actualH : (b.h ?? 0.03)) * 1000);
       scaleSuffix = `  缩放 ×${k.toFixed(2)}  最终 ${wMm}×${dMm}×${hMm}mm${k < 0.65 ? "  ⚠ 缩放偏小" : ""}`;
     }
-    out.push(`${b.symbol} ${b.typeLabel} ${b.name}${id}  id=${b.modelId}  ${location(b)}${scaleSuffix}`);
+    out.push(`${b.symbol} ${b.typeLabel} ${b.name}${id}  id=${b.modelId}${lotTag}  ${location(b)}${scaleSuffix}${reasonTag}`);
   }
   out.push(`可用空地 ${free.length} 处（按所列占地核对，一处可单独摆放）`);
   for (const lot of free) out.push(`? ${lot.label}  ${location(lot)}`);

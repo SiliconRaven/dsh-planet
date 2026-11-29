@@ -67,12 +67,16 @@ test("project size: counts files, skips dependencies and hidden folders, refuses
   for (const f of ["README.md", "src/a/one.js", "src/two.js", "node_modules/x/i.js", ".cache/c", ".hidden"]) writeFileSync(join(root, f), "x");
   assert.deepEqual(await countFiles(root), { files: 3, capped: false });
   assert.equal((await countFiles(root, { maxFiles: 2 })).capped, true);
-  const [route] = projectSizeRoutes({ platform: "win32", count: countFiles });
-  const res = await route.fetch(new Request(`http://localhost/api/dsh-planet/project-size?paths=${encodeURIComponent(JSON.stringify([root, "/home/u/p", join(root, "README.md")]))}`));
-  const body = await res.json();
-  assert.equal(body.sizes[root].files, 3);
-  assert.equal(body.sizes["/home/u/p"].error, "unreachable");
-  assert.equal(body.sizes[join(root, "README.md")].error, "not-a-folder");
+  const [nativeRoute] = projectSizeRoutes({ count: countFiles });
+  const nativeRes = await nativeRoute.fetch(new Request(`http://localhost/api/dsh-planet/project-size?paths=${encodeURIComponent(JSON.stringify([root, join(root, "README.md")]))}`));
+  const nativeBody = await nativeRes.json();
+  assert.equal(nativeBody.sizes[root].files, 3);
+  assert.equal(nativeBody.sizes[join(root, "README.md")].error, "not-a-folder");
+
+  const [winRoute] = projectSizeRoutes({ platform: "win32", count: countFiles });
+  const winRes = await winRoute.fetch(new Request(`http://localhost/api/dsh-planet/project-size?paths=${encodeURIComponent(JSON.stringify(["/home/u/p"]))}`));
+  const winBody = await winRes.json();
+  assert.equal(winBody.sizes["/home/u/p"].error, "unreachable");
 });
 
 test("buildWorld: level by setting, size by project, the other islands unchanged", async () => {

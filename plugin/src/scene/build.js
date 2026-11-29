@@ -46,6 +46,20 @@ const FLOWERS = {
 /** Local (house frame) → island. */
 const rotY = (x, z, yaw) => [x * Math.cos(yaw) + z * Math.sin(yaw), -x * Math.sin(yaw) + z * Math.cos(yaw)];
 
+const _tintColor = new Color();
+const _tintHsl = { h: 0, s: 0, l: 0 };
+function shiftHex(hex, dH, dS, dL) {
+  _tintColor.set(hex);
+  _tintColor.getHSL(_tintHsl);
+  _tintColor.setHSL((_tintHsl.h + dH + 1) % 1, clamp01(_tintHsl.s + dS), clamp01(_tintHsl.l + dL));
+  return _tintColor.getHex();
+}
+function parseDoorColor(col) {
+  if (typeof col === "number" && Number.isFinite(col)) return col;
+  if (typeof col === "string" && /^#[\da-f]{6}$/i.test(col)) return parseInt(col.slice(1), 16);
+  return 0x3b2a1e;
+}
+
 export function buildIsland(isl, L) { return runSteps(buildSteps(isl, L)); }
 const runSteps = (it) => { for (;;) { const r = it.next(); if (r.done) return r.value; } };
 
@@ -57,11 +71,19 @@ export function* buildSteps(isl, L) {
   const biomeK = 16 * biomeIndex(spec.biome);
   // (the walkable top also says how this island paves its paths: its style's, geo.js PAVINGS)
   const snow = spec.biome === "snow";
-  const effGround = L.effectiveGround ?? L.templateGround;
-  const topMat = (L.templateMode && effGround && effGround !== "grass" && !snow)
+  const effGround = spec.groundOverride ?? L.effectiveGround ?? L.templateGround;
+  const useSurfaceGround = !!(effGround && effGround !== "grass" && !snow && (L.templateMode || spec.groundOverride || L.effectiveGround));
+  const roadMarkings = spec.roadMarkings ?? "auto";
+  const roadPaveLook = roadMarkings === "cobble" ? "cobble"
+    : roadMarkings === "brick" ? "brick"
+    : roadMarkings === "dashed" ? "asphalt"
+    : roadMarkings === "neon" ? "cyberpunk"
+    : roadMarkings === "none" ? (spec.look === "cyberpunk" ? "asphalt" : spec.look)
+    : spec.look;
+  const topMat = useSurfaceGround
     ? surfaceMat(effGround, biomeK)
-    : MAT.grass + biomeK + 256 * paveIndex(spec.look);
-  const coastBiomeK = (L.templateMode && effGround && effGround !== "grass" && !snow)
+    : MAT.grass + biomeK + 256 * paveIndex(roadPaveLook);
+  const coastBiomeK = useSurfaceGround
     ? 16 * biomeIndex("city")
     : biomeK;
   const cityCourts = spec.biome === "city" && spec.look === "cyberpunk";
@@ -117,9 +139,42 @@ export function* buildSteps(isl, L) {
     pos.dispose();
   }
   out.toon.push(...terrain);
-  if (L.templateMode && L.surfacePatches?.length) buildSurfacePatches(out.toon, lowOut.toon, L, biomeK);
-  if (L.canal) buildCanal(out.toon, lowOut.toon, kit, L, snow);
-  if (L.plan?.roadStyle?.laneLines || spec.look === "cyberpunk") paintRoadMarkings(out.toon, L);
+  const extraGroundPatches = [];
+  if (useSurfaceGround && !L.templateMode) {
+    const roadSurf = roadMarkings === "cobble" ? "cobble"
+      : roadMarkings === "brick" ? "brick"
+      : (roadMarkings === "dashed" || roadMarkings === "neon") ? "asphalt"
+      : effGround === "asphalt" ? "concrete" : "asphalt";
+    const plazaSurf = effGround === "flagstone" ? "cobble" : "flagstone";
+    if (L.plazaR > 0) extraGroundPatches.push({ kind: "disc", x: 0, z: 0, r: L.plazaR, surface: plazaSurf, layer: 3 });
+    for (const st of L.streets ?? []) {
+      if (st.plaza || !st.pts || st.pts.length < 2) continue;
+      const paint = L.ground?.stone?.find((s) => s.pts === st.pts);
+      extraGroundPatches.push({ kind: "ribbon", pts: st.pts, w: paint?.w ?? (st.w ?? 0.036) * 0.5, surface: st.surface ?? roadSurf, layer: 4 });
+    }
+  }
+  const seenPatches = new Set();
+  const allSurfacePatches = [];
+  for (const sp of [
+    ...(L.templateMode ? (L.surfacePatches ?? []) : []),
+    ...extraGroundPatches,
+    ...(L.zoneGroundPatches ?? []),
+  ]) {
+    if (!sp || seenPatches.has(sp)) continue;
+    seenPatches.add(sp);
+    allSurfacePatches.push(sp);
+  }
+  if (allSurfacePatches.length) buildSurfacePatches(out.toon, lowOut.toon, L, biomeK, allSurfacePatches);
+  const canalInCustom = L.canal && L.customWater?.some((cw) => cw.pts === L.canal.pts);
+  if (L.canal && !canalInCustom) buildCanal(out.toon, lowOut.toon, kit, L, snow);
+  if (L.customWater?.length) {
+    for (const cw of L.customWater) buildCustomWater(out.toon, lowOut.toon, kit, lowKit, cw, L, snow);
+  }
+  const shouldMarkRoads = roadMarkings === "dashed" || roadMarkings === "neon"
+    || (roadMarkings === "auto" && (L.plan?.roadStyle?.laneLines || spec.look === "cyberpunk"));
+  if (shouldMarkRoads) {
+    paintRoadMarkings(out.toon, L, { mode: roadMarkings, raised: L.templateMode || useSurfaceGround });
+  }
   yield "b89";
 
   // the pond: banks, water with lily pads, a little bridge across it
@@ -297,7 +352,7 @@ export function* buildSteps(isl, L) {
    * in millimetres like buildMM, k × its size, on the ground at (x, z). Built into a list first: one that
    * throws, builds nothing or builds something not finite is a plain block of its size { w, d, h } instead.
    */
-  const buildUser = (x, z, yaw, k, fn, box) => {
+  const buildUser = (x, z, yaw, k, fn, box, tintFn = null) => {
     const toon = [], glass = [], smoke = [];
     let ok = true;
     try {
@@ -306,14 +361,14 @@ export function* buildSteps(isl, L) {
     const finite = (geo) => { const p = geo?.attributes?.position?.array; if (!p) return false; for (let i = 0; i < p.length; i++) if (!Number.isFinite(p[i])) return false; return true; };
     if (ok && toon.length + glass.length > 0 && [...toon, ...glass].every(([geo]) => finite(geo))) {
       const m = new Matrix4().makeRotationY(yaw).setPosition(x, gY, z), sc = new Matrix4().makeScale(0.001 * k, 0.001 * k, 0.001 * k);
-      for (const [geo, hex, mat, uv, opt] of toon) { geo.applyMatrix4(sc).applyMatrix4(m); emitToon(geo, hex, mat, uv, opt); }
+      for (const [geo, hex, mat, uv, opt] of toon) { geo.applyMatrix4(sc).applyMatrix4(m); emitToon(geo, tintFn ? tintFn(hex) : hex, mat, uv, opt); }
       for (const [geo, hex, lit] of glass) { geo.applyMatrix4(sc).applyMatrix4(m); emitGlass(geo, hex, lit); }
       for (const [px, py, pz] of smoke) if ([px, py, pz].every(Number.isFinite)) { const v = new Vector3(px, py, pz).applyMatrix4(sc).applyMatrix4(m); stacks.push(bp([v.x, v.y, v.z], x, z)); }
       kit.pin(x, gY, z).flush();
       return true;
     }
     for (const [geo] of [...toon, ...glass]) geo?.dispose?.();
-    kit.box(box.w, box.h, box.d, { y: box.h / 2 }, spec.pal.wall, MAT.wall, (px, py, pz) => [px + pz, py], { lines: true });
+    kit.box(box.w, box.h, box.d, { y: box.h / 2 }, tintFn ? tintFn(spec.pal.wall) : spec.pal.wall, MAT.wall, (px, py, pz) => [px + pz, py], { lines: true });
     kit.flush(x, gY, z, yaw);
     return false;
   };
@@ -324,15 +379,33 @@ export function* buildSteps(isl, L) {
     const hr = mulberry32((spec.seed + h.i * 7919) >>> 0);
     if (h.custom) {
       // a blueprint's own home (islands.js: fitted to the home's footprint, its front on the front wall):
-      // the door where the style's is, with no leaf to swing; a lit window on its front; a plain block
-      // of its size from afar
+      // real swinging door if c.door is provided, else invisible tent fallback; subtle per-house tint variation
       const c = h.custom;
-      buildUser(c.x, c.z, h.yaw, c.k, (P) => c.build(P, { rnd: hr, pal: spec.pal, snow, level: spec.level, variant: h.i, floors: h.floors, home: true }), c);
+      let houseTint = null;
+      if (c.tint !== false) {
+        const tr = mulberry32((spec.seed + h.i * 7919 + 0x9e3779b9) >>> 0);
+        const dL = (tr() - 0.5) * 0.09;
+        const dH = (tr() - 0.5) * 0.016;
+        const dS = (tr() - 0.5) * 0.04;
+        houseTint = (hex) => shiftHex(hex, dH, dS, dL);
+      }
+      buildUser(c.x, c.z, h.yaw, c.k, (P) => c.build(P, { rnd: hr, pal: spec.pal, snow, level: spec.level, variant: h.i, floors: h.floors, home: true }), c, houseTint);
       const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw), fr = (c.d / 2) + 0.002;
       glowPts.push(bp([c.x + fx * fr, gY + c.h * 0.4, c.z + fz * fr], h.x, h.z));
-      const dp = bp([h.x + fx * (h.d / 2), gY, h.z + fz * (h.d / 2)], h.x, h.z);
-      doors.push({ house: h.i, x: dp[0], y: dp[1], z: dp[2], yaw: h.yaw, tilt: tiltOf(h.x, h.z), w: 0, h: 0, color: null, tent: true, arch: false, top: c.h, custom: true });
-      lowKit.box(c.w, c.h, c.d, { y: c.h / 2 }, spec.pal.wall, MAT.wall);
+      if (c.door && Array.isArray(c.door.pos) && c.door.pos.length === 3 && c.door.pos.every(Number.isFinite) && c.door.w > 0 && c.door.h > 0) {
+        const s = 0.001 * c.k;
+        const [dx, dz] = rotY(c.door.pos[0] * s, c.door.pos[2] * s, h.yaw);
+        const dp = bp([c.x + dx, gY + c.door.pos[1] * s, c.z + dz], c.x, c.z);
+        doors.push({
+          house: h.i, x: dp[0], y: dp[1], z: dp[2], yaw: h.yaw, tilt: tiltOf(c.x, c.z),
+          w: c.door.w * s, h: c.door.h * s, color: parseDoorColor(c.door.color),
+          tent: false, arch: !!c.door.arch, top: c.h, custom: true,
+        });
+      } else {
+        const dp = bp([h.x + fx * (h.d / 2), gY, h.z + fz * (h.d / 2)], h.x, h.z);
+        doors.push({ house: h.i, x: dp[0], y: dp[1], z: dp[2], yaw: h.yaw, tilt: tiltOf(h.x, h.z), w: 0, h: 0, color: null, tent: true, arch: false, top: c.h, custom: true });
+      }
+      lowKit.box(c.w, c.h, c.d, { y: c.h / 2 }, houseTint ? houseTint(spec.pal.wall) : spec.pal.wall, MAT.wall);
       lowKit.flush(c.x, gY, c.z, h.yaw);
       if (h.i % 3 === 2) yield "b235";
       continue;
@@ -543,7 +616,9 @@ export function* buildSteps(isl, L) {
     }
     let lp = null, tall = false, lowBuild = null;
     const effKind = p.custom?.infraKind ?? p.kind;
-    const infra = INFRA_KINDS.has(effKind) ? infraFor(spec.look, effKind) : null;
+    if (effKind === "lamp" && spec.lampStyle === "none") continue;
+    const infraLook = effKind === "lamp" && spec.lampStyle && spec.lampStyle !== "auto" ? spec.lampStyle : spec.look;
+    const infra = INFRA_KINDS.has(effKind) ? infraFor(infraLook, effKind) : null;
     const xm = !infra ? EXTRA_MODELS[effKind] : null;
     if (infra || xm) {
       const r = (infra ?? xm.build)(kit, S, infraCtx(p, false)) ?? {};
@@ -699,7 +774,7 @@ export function* buildSteps(isl, L) {
 
   // ---------------------------------------------------------------- dressing: tufts, flowers, pebbles, bushes
   const tufts = [], flowers = [], litter = [];
-  const skipLawnDressing = cityCourts || (L.templateMode && effGround && effGround !== "grass");
+  const skipLawnDressing = cityCourts || useSurfaceGround || (L.templateMode && effGround && effGround !== "grass");
   if (!skipLawnDressing) {
     const people = [...L.spots.dock, ...L.spots.workshop, ...L.spots.shore, ...L.spots.cheer, ...L.spots.sit, ...(L.spots.tree ?? []), ...(L.chatPairs ?? []).flat()].map((s) => [s[0], s[1]]);
     for (const h of L.houses) people.push(h.door, ...h.front, ...h.side);
@@ -730,12 +805,14 @@ export function* buildSteps(isl, L) {
     }
     mark(L.yard.x, L.yard.z, L.yard.rad + 0.003);
     mark(0, 0, L.plazaR + 0.005);
+    const inZoneHardGround = (x, z) => L.zoneGroundPatches?.some((sp) => sp.surface && sp.surface !== "grass" && inGroundPatch(x, z, sp));
     const okAt = (x, z) => {
       if (!L.inside(x, z, 0.004)) return false;
       const i = ci(x), j = ci(z);
       if (i < 0 || j < 0 || i >= G || j >= G || occ[j * G + i]) return false;
       if (L.templateMode && L.innerPoly && polyContains(x, z, L.innerPoly)) return false;
       if (L.templateMode && L.surfacePatches?.some((sp) => sp.kind === "rect" && sp.surface !== "grass" && inRotRect(x, z, sp))) return false;
+      if (inZoneHardGround(x, z)) return false;
       if (Math.abs(angleDiff(Math.atan2(z, x), L.dockA)) < 0.16 && Math.hypot(x, z) > L.edge(L.dockA) - 0.03) return false;
       return true;
     };
@@ -800,6 +877,7 @@ export function* buildSteps(isl, L) {
         if (people.some(([px, pz]) => Math.hypot(px - x, pz - z) < 0.014) || !L.inside(x, z, 0.006)) continue;
         if (L.templateMode && L.innerPoly && polyContains(x, z, L.innerPoly)) continue;
         if (L.templateMode && L.surfacePatches?.some((sp) => sp.kind === "rect" && sp.surface !== "grass" && inRotRect(x, z, sp))) continue;
+        if (inZoneHardGround(x, z)) continue;
         if (L.obstacles.some((o) => o.kind !== "house" && Math.hypot(o.x - x, o.z - z) < o.rad + 0.006)) continue;
         const centre = [x, gY + 0.005, z];
         for (let i = 0; i < 10; i++) {
@@ -918,17 +996,20 @@ function mergeLines(list) {
  *   street:                      thinner centre dashes
  *   alley:                       unmarked narrow lane
  */
-function paintRoadMarkings(out, L) {
-  const roads = (L.streets ?? []).filter((st) => !st.plaza && roadTierOf(st) !== "alley" && (!L.templateMode || st.surface === "asphalt"));
+function paintRoadMarkings(out, L, opts = {}) {
+  const mode = opts.mode ?? "auto";
+  const forceAll = mode === "dashed" || mode === "neon";
+  const roads = (L.streets ?? []).filter((st) => !st.plaza && roadTierOf(st) !== "alley" && (forceAll || !L.templateMode || st.surface === "asphalt"));
   const plaza = L.plan?.plaza ?? { x: 0, z: 0, r: L.plazaR ?? 0.05 };
   const roadStyle = L.plan?.roadStyle ?? { laneLines: true, crosswalks: true, neonCurbs: L.spec?.look === "cyberpunk" };
-  const neonCurbs = !!roadStyle.neonCurbs;
+  const neonCurbs = mode === "neon" ? true : mode === "dashed" ? false : !!roadStyle.neonCurbs;
+  const crosswalks = forceAll ? true : !!roadStyle.crosswalks;
   const ringCurbColor = 0xff4fd8;
   const cyanCurb = 0x38f2ff;
-  const stripeY = L.templateMode ? L.groundY + 0.00142 : L.groundY + 0.00038;
+  const stripeY = (opts.raised ?? L.templateMode) ? L.groundY + 0.00142 : L.groundY + 0.00038;
 
   for (const st of roads) {
-    const paint = L.ground.stone.find((s) => s.pts === st.pts);
+    const paint = L.ground?.stone?.find((s) => s.pts === st.pts) ?? { w: (st.w ?? 0.036) * 0.5 };
     if (!paint) continue;
     const tier = roadTierOf(st);
     const isArterial = tier === "arterial";
@@ -950,7 +1031,7 @@ function paintRoadMarkings(out, L) {
       };
 
       // Subtle light-grey edge stripes on industrial outpost arterial asphalt roads
-      if (L.templateMode && isArterial) {
+      if (L.templateMode && isArterial && !neonCurbs) {
         const edgeOff = paint.w * 0.86;
         const toPlaza = (plaza.x - x) * dx + (plaza.z - z) * dz;
         const off = Math.abs((plaza.x - x) * dz - (plaza.z - z) * dx);
@@ -990,7 +1071,7 @@ function paintRoadMarkings(out, L) {
       const toPlaza = (plaza.x - x) * dx + (plaza.z - z) * dz;
       const off = Math.abs((plaza.x - x) * dz - (plaza.z - z) * dx);
       const crossing = plaza.r + 0.013;
-      if (roadStyle.crosswalks && !isRing && off < paint.w * 0.72) {
+      if (crosswalks && !isRing && off < paint.w * 0.72) {
         for (const s of [toPlaza - crossing, toPlaza + crossing]) {
           if (s < 0.01 || s > len - 0.01) continue;
           for (let n = -2; n <= 2; n++) stripe(s, n * paint.w * 0.34, paint.w * 0.20, 0.009, 0xc8d5d5);
@@ -1106,6 +1187,14 @@ function inRotRect(x, z, r) {
   return Math.abs(lx) <= r.w * 0.5 && Math.abs(lz) <= r.d * 0.5;
 }
 
+/** Point-in-surface-patch test (poly / rect / disc / circle) for excluding grass tufts on hard zone pads. */
+function inGroundPatch(x, z, sp) {
+  if (sp.kind === "poly" && sp.pts?.length >= 3) return polyContains(x, z, sp.pts);
+  if (sp.kind === "rect") return inRotRect(x, z, sp);
+  if (sp.kind === "disc" || sp.kind === "circle") return Math.hypot(x - sp.x, z - sp.z) <= sp.r;
+  return false;
+}
+
 /** Build a subdivided procedural surface ribbon along a polyline (bends smoothly with the planet). */
 function surfaceRibbonGeo(pts, hw, y, mat, edgeFn) {
   const pos = [], nrm = [], col = [], uvs = [], idx = [];
@@ -1165,8 +1254,8 @@ function surfaceRibbonGeo(pts, hw, y, mat, edgeFn) {
   return g;
 }
 
-/** Build layered procedural ground, plaza, block pad, and road surface meshes for template islands. */
-function buildSurfacePatches(detailToon, lowToon, L, biomeK) {
+/** Build layered procedural ground, plaza, block pad, and road surface meshes for template & zone ground overrides. */
+function buildSurfacePatches(detailToon, lowToon, L, biomeK, patches = L.surfacePatches ?? []) {
   const gY = L.groundY;
   const edge = L.shape.edge;
   const clampContour = (pts, margin = 0.005) => pts.map(([x, z]) => {
@@ -1174,7 +1263,7 @@ function buildSurfacePatches(detailToon, lowToon, L, biomeK) {
     return r > lim && r > 1e-6 ? [x * (lim / r), z * (lim / r)] : [x, z];
   });
   const noMaskUv = () => [-1, -1];
-  const sorted = [...L.surfacePatches].sort((a, b) => (a.layer ?? 2) - (b.layer ?? 2));
+  const sorted = [...patches].sort((a, b) => (a.layer ?? 2) - (b.layer ?? 2));
   const layerSeq = new Map();
   const nextY = (layer) => {
     const k = layerSeq.get(layer) ?? 0;
@@ -1207,7 +1296,7 @@ function buildSurfacePatches(detailToon, lowToon, L, biomeK) {
       const c = clampContour(raw, 0.018);
       detailToon.push(flatPolygon(c, [], y, mat, noMaskUv, 0.03));
       if (sp.surface !== L.templateGround) lowToon.push(flatPolygon(c, [], y + 0.0001, mat, noMaskUv, 0.08));
-    } else if (sp.kind === "disc") {
+    } else if (sp.kind === "disc" || sp.kind === "circle") {
       const raw = [];
       const n = 28;
       for (let k = 0; k < n; k++) {
@@ -1224,6 +1313,110 @@ function buildSurfacePatches(detailToon, lowToon, L, biomeK) {
         if ((sp.layer ?? 4) >= 4) lowToon.push(g.clone());
       }
     }
+  }
+}
+
+/** Build custom in-island water channel (river / canal / stream) with embankments and bridge decks. */
+function buildCustomWater(detailToon, lowToon, kit, lowKit, water, L, snow) {
+  const pts = water?.pts;
+  if (!Array.isArray(pts) || pts.length < 2) return;
+  const w = Math.max(0.012, water.w ?? 0.032), hw = w * 0.5;
+  const gY = L.groundY;
+  const bridges = Array.isArray(water.bridges) ? water.bridges : [];
+  const isCanal = water.kind === "canal";
+  const bankCol = snow ? 0xd9e1ea : (isCanal ? 0x6f6b64 : 0x7b7568);
+  const bankThick = isCanal ? 0.0052 : 0.0040;
+  const bankH = isCanal ? 0.0044 : 0.0026;
+
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 1e-5) continue;
+    const tx = (bx - ax) / len, tz = (bz - az) / len, yaw = Math.atan2(tx, tz);
+    const nx = -tz, nz = tx;
+    const steps = Math.max(2, Math.ceil(len / 0.022));
+    const pos = [], nrm = [], col = [], uvs = [], idx = [];
+    const across = [-1, -0.45, 0.45, 1];
+    const foamU = [0.03, 0.45, 0.45, 0.03];
+    for (let k = 0; k <= steps; k++) {
+      const f = k / steps, mx = ax + (bx - ax) * f, mz = az + (bz - az) * f;
+      for (let j = 0; j < across.length; j++) {
+        pos.push(mx + nx * hw * across[j], gY + 0.00134, mz + nz * hw * across[j]);
+        nrm.push(0, 1, 0);
+        col.push(1, 1, 1);
+        uvs.push(foamU[j], f * len * 8);
+      }
+      if (k > 0) {
+        const r0 = (k - 1) * 4, r1 = k * 4;
+        for (let j = 0; j < 3; j++) idx.push(r0 + j, r0 + j + 1, r1 + j + 1, r0 + j, r1 + j + 1, r1 + j);
+      }
+    }
+    const wg = new BufferGeometry();
+    wg.setAttribute("position", new BufferAttribute(new Float32Array(pos), 3));
+    wg.setAttribute("normal", new BufferAttribute(new Float32Array(nrm), 3));
+    wg.setAttribute("color", new BufferAttribute(new Float32Array(col), 3));
+    wg.setAttribute("aMat", new BufferAttribute(new Float32Array(pos.length / 3).fill(MAT.pond), 1));
+    wg.setAttribute("aUv", new BufferAttribute(new Float32Array(uvs), 2));
+    wg.setIndex(idx);
+    detailToon.push(wg);
+    lowToon.push(wg.clone());
+
+    for (let k = 0; k < steps; k++) {
+      const s0 = (k / steps) * len, s1 = ((k + 1) / steps) * len, sm = (s0 + s1) * 0.5, slen = s1 - s0;
+      const mx = ax + tx * sm, mz = az + tz * sm;
+      if (bridges.some((br) => Math.hypot(mx - br.x, mz - br.z) < Math.max((br.w ?? 0.028) * 0.65, w * 0.5))) continue;
+      for (const side of [-1, 1]) {
+        kit.box(bankThick, bankH, slen + 0.0006, {
+          x: mx + nx * (hw + bankThick * 0.42) * side,
+          y: gY + bankH * 0.5,
+          z: mz + nz * (hw + bankThick * 0.42) * side,
+          yaw,
+        }, bankCol, MAT.stone, null, { hull: false });
+      }
+    }
+    kit.flush();
+  }
+
+  // Smooth joint discs at polyline bends so multi-segment rivers/canals never show corner wedges
+  if (pts.length > 2) {
+    const capN = 10;
+    for (let i = 1; i + 1 < pts.length; i++) {
+      const [px, pz] = pts[i];
+      const pos = [px, gY + 0.00131, pz], nrm = [0, 1, 0], col = [1, 1, 1], uvs = [0.45, 0], idx = [];
+      for (let k = 0; k < capN; k++) {
+        const a = (k / capN) * TAU;
+        pos.push(px + Math.cos(a) * hw, gY + 0.00131, pz + Math.sin(a) * hw);
+        nrm.push(0, 1, 0);
+        col.push(1, 1, 1);
+        uvs.push(0.03, 0);
+        idx.push(0, ((k + 1) % capN) + 1, k + 1);
+      }
+      const cg = new BufferGeometry();
+      cg.setAttribute("position", new BufferAttribute(new Float32Array(pos), 3));
+      cg.setAttribute("normal", new BufferAttribute(new Float32Array(nrm), 3));
+      cg.setAttribute("color", new BufferAttribute(new Float32Array(col), 3));
+      cg.setAttribute("aMat", new BufferAttribute(new Float32Array(capN + 1).fill(MAT.pond), 1));
+      cg.setAttribute("aUv", new BufferAttribute(new Float32Array(uvs), 2));
+      cg.setIndex(idx);
+      detailToon.push(cg);
+      lowToon.push(cg.clone());
+    }
+  }
+
+  const deckCol = isCanal ? 0x7a7670 : 0x8b6242;
+  const railCol = isCanal ? 0x5c5853 : 0x6b482f;
+  const deckMat = isCanal ? MAT.stone : MAT.wood;
+  for (const br of bridges) {
+    const span = Math.max(br.len ?? w * 1.45, w * 1.25);
+    const bw = Math.max(br.w ?? 0.028, 0.016);
+    const yaw = br.yaw ?? 0;
+    kit.box(span, 0.0028, bw, { y: 0.0026 }, deckCol, deckMat, null, { hull: false });
+    for (const side of [-1, 1]) {
+      kit.box(span, 0.0036, 0.0022, { y: 0.0054, z: side * (bw * 0.5 - 0.0011) }, railCol, deckMat, null, { hull: false });
+    }
+    kit.flush(br.x, gY, br.z, yaw);
+    lowKit.box(span, 0.0028, bw, { y: 0.0026 }, deckCol, deckMat, null, { hull: false });
+    lowKit.flush(br.x, gY, br.z, yaw);
   }
 }
 
@@ -1253,7 +1446,7 @@ function buildCanal(detailToon, lowToon, kit, L, snow) {
       }
       if (k > 0) {
         const r0 = (k - 1) * 4, r1 = k * 4;
-        for (let j = 0; j < 3; j++) idx.push(r0 + j, r1 + j + 1, r0 + j + 1, r0 + j, r1 + j, r1 + j + 1);
+        for (let j = 0; j < 3; j++) idx.push(r0 + j, r0 + j + 1, r1 + j + 1, r0 + j, r1 + j + 1, r1 + j);
       }
     }
     const wg = new BufferGeometry();

@@ -215,7 +215,12 @@ function boxBoxGap(A, B) {
   return best;
 }
 
-function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null, allBuildings = [] } = {}) {
+function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null, allBuildings = [], qualityProfile = "default" } = {}) {
+  const isDenseCity = qualityProfile === "denseCity";
+  const skylineLimit = isDenseCity ? 2.2 : 1.35;
+  const crowdPairRatioLim = isDenseCity ? 18 : 8;
+  const crowdSingleRatioLim = isDenseCity ? 24 : 10;
+  const crowdSingleGapLim = isDenseCity ? 10 : 18;
   const assetById = new Map((Array.isArray(assets) ? assets : []).filter((a) => a?.id).map((a) => [a.id, a]));
   const aiPlaced = [];
   const usedModelMeta = new Map(); // id -> { id, name, declaredSize }
@@ -461,12 +466,12 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null,
     }
   }
 
-  // d) Skyline height ratio check for custom AI models (warn if tallest custom building > 1.35 × islandRadiusMm)
+  // d) Skyline height ratio check for custom AI models (warn if tallest custom building > skylineLimit × islandRadiusMm)
   const skylineWarnings = [];
-  if (tallestCustom && maxCustomHeightMm > 1.35 * rawRadiusMm) {
+  if (tallestCustom && maxCustomHeightMm > skylineLimit * rawRadiusMm) {
     const ratio = (maxCustomHeightMm / rawRadiusMm).toFixed(2);
     const label = tallestCustom.name && tallestCustom.name !== tallestCustom.id ? `「${tallestCustom.name}」(${tallestCustom.id})` : tallestCustom.id;
-    skylineWarnings.push(`tall-skyline: 最高自制楼 ${label} 高 ${Math.round(maxCustomHeightMm)}mm，超过岛半径 ${islandRadiusMm}mm 的 1.35 倍（${ratio}）`);
+    skylineWarnings.push(`tall-skyline: 最高自制楼 ${label} 高 ${Math.round(maxCustomHeightMm)}mm，超过岛半径 ${islandRadiusMm}mm 的 ${skylineLimit} 倍（${ratio}）`);
   }
 
   // e) Crowding / facade occlusion check for tall custom AI buildings (h > 120mm)
@@ -494,7 +499,7 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null,
         const gapMm = boxBoxGap(a.box, nb.box) * 1000;
         if (gapMm < minGapMm) { minGapMm = gapMm; nearest = nb; }
         const pairRatio = Math.min(hA, nb.hMm) / Math.max(gapMm, 1);
-        if (pairRatio > 8 && gapMm < 45) {
+        if (pairRatio > crowdPairRatioLim && gapMm < 45) {
           const pKey = [
             `${a.x.toFixed(3)},${a.z.toFixed(3)}`,
             `${nb.x.toFixed(3)},${nb.z.toFixed(3)}`,
@@ -505,7 +510,7 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null,
           }
         }
       }
-      if (nearest && minGapMm < 18 && hA / Math.max(minGapMm, 1) > 10) {
+      if (nearest && minGapMm < crowdSingleGapLim && hA / Math.max(minGapMm, 1) > crowdSingleRatioLim) {
         extremeItems.push({ a, nearest, hA, hB: nearest.hMm, gapMm: minGapMm, ratio: hA / Math.max(minGapMm, 1) });
       }
     }
@@ -521,7 +526,7 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null,
       const sample = tightPairs.slice(0, 2).map((p) =>
         `${p.a.id}@(${p.a.x.toFixed(3)},${p.a.z.toFixed(3)},${Math.round(p.hA)}mm)↔${p.nb.id}@(${p.nb.x.toFixed(3)},${p.nb.z.toFixed(3)},${Math.round(p.hB)}mm) 间距 ${Math.round(p.gapMm)}mm`,
       ).join("；");
-      crowdingWarnings.push(`建筑过密遮挡：有 ${tightPairs.length} 对相邻高楼高距比 > 8（如 ${sample}）`);
+      crowdingWarnings.push(`建筑过密遮挡：有 ${tightPairs.length} 对相邻高楼高距比 > ${crowdPairRatioLim}（如 ${sample}）`);
     }
   }
 
@@ -533,7 +538,7 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null,
 }
 
 /** Evaluate all quality-gate metrics for a single laid-out island. */
-export function evaluateIslandQuality(isl, L, preset = null, { checkWalk = true, blocks = null, assets = null, bp = null } = {}) {
+export function evaluateIslandQuality(isl, L, preset = null, { checkWalk = true, blocks = null, assets = null, bp = null, qualityProfile = null } = {}) {
   const homes = L.houses ?? [];
   const fillers = L.fillers ?? [];
   const cityTowers = L.cityTowers ?? [];
@@ -695,23 +700,25 @@ export function evaluateIslandQuality(isl, L, preset = null, { checkWalk = true,
   // 8. Shape matches preset
   const shapeOk = !preset?.shape || L.shape?.silhouette === preset.shape;
 
-  // 9. AI custom model sanity, geometry, skyline & crowding checks (only triggered when custom AI models exist)
+  // 9. AI custom model sanity, geometry, skyline & crowding checks (soft warnings — do NOT fail pass!)
+  const effProfile = qualityProfile ?? bp?.qualityProfile ?? isl?.blueprint?.current?.qualityProfile ?? "default";
   const {
     scaleWarnings, clusterWarnings, geometryIssues, skylineWarnings, crowdingWarnings,
     islandRadiusMm, maxBuildingMm, maxCustomHeightMm, maxHeightRatio, modelSummary,
-  } = summarizeAndCheckAiModels(L, { blocks, assets, bp, allBuildings });
+  } = summarizeAndCheckAiModels(L, { blocks, assets, bp, allBuildings, qualityProfile: effProfile });
   const warnings = [...scaleWarnings, ...clusterWarnings, ...geometryIssues, ...skylineWarnings, ...crowdingWarnings];
 
   const templateOk = !L.templateMode || (templateRatio >= 0.95 && templateSkipped.every((s) => typeof s.reason === "string" && s.reason.length > 0));
-  const pass = onRoadDetails.length === 0
-    && overlapDetails.length === 0
-    && templateOk
-    && emptyRatio <= 0.15
-    && homesOk
-    && walkDetails.length === 0
-    && genericBlocks === 0
-    && shapeOk
-    && warnings.length === 0;
+  const errors = [];
+  if (onRoadDetails.length > 0) errors.push(`${onRoadDetails.length} 栋楼压在路上（${onRoadDetails.slice(0, 3).join("；")}）`);
+  if (overlapDetails.length > 0) errors.push(`${overlapDetails.length} 处楼互相重叠（${overlapDetails.slice(0, 3).map((s) => s.replace(" <> ", " 和 ")).join("；")}）`);
+  if (!templateOk) errors.push(`模板里的楼只放下了 ${templatePlaced}/${templateExpected}`);
+  if (emptyRatio > 0.15) errors.push(`空地约 ${Math.round(emptyRatio * 100)}%（内置预设不超过 15%）`);
+  if (!homesOk) errors.push(`住宅 ${homes.length} 栋，应有 ${expectedHomes} 栋（每栋都要放得下）`);
+  if (walkDetails.length > 0) errors.push(`${walkDetails.length} 处人走不到（如 ${String(walkDetails[0]).replace(/: unreachable$/, "：没有路").replace(/: blocked \((.*)\)$/, "：被挡住（$1）")}）`);
+  if (genericBlocks > 0) errors.push(`${genericBlocks} 个占位方块（模型不存在或没加载好）`);
+  if (!shapeOk) errors.push(`岛屿轮廓 ${L.shape?.silhouette} 与目标 ${preset?.shape} 不一致`);
+  const pass = errors.length === 0;
 
   // Compute paved coverage metric (effective ground + non-grass surface patches)
   let pavedArea = 0;
@@ -771,6 +778,8 @@ export function evaluateIslandQuality(isl, L, preset = null, { checkWalk = true,
     maxBuildingMm,
     maxCustomHeightMm,
     maxHeightRatio,
+    qualityProfile: effProfile,
+    errors,
     warnings,
     modelSummary,
   };

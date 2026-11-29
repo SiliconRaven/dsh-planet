@@ -30,6 +30,7 @@ import {
 } from "./templates/index.js";
 import { angleDiff, clamp, hashString, mulberry32, yawOf } from "./util.js";
 import { resolveHouseReplacement } from "./blueprint.js";
+import { STYLE_GROUNDS } from "../shared/recipe.js";
 
 const DEG = Math.PI / 180;
 const TREE_R = 0.009;
@@ -59,10 +60,12 @@ function pointInPoly(x, z, poly) {
 /** Whether a style & blueprint opts should use the block-template planner. */
 export function shouldUseTemplates(spec, B, opts = {}) {
   if (opts.useTemplates === false) return false;
+  if (B?.template?.skeleton?.slots?.length > 0) return true;
   if (!TEMPLATE_STYLES.includes(spec.look)) return false;
   if (B) {
     if (B.kind || B.growth === "preset" || B.growth === "homes") return false;
     if (B.anchors?.length || B.zones || B.fillerOnly || B.landmark) return false;
+    if (B.lots?.size || B.terrain) return false;
   }
   if (Array.isArray(opts.extraLots) && opts.extraLots.length > 0) return false;
   return true;
@@ -84,10 +87,30 @@ export function pickSkeleton(look, size, seed, skeletonId = null) {
 
 /** Road width in planet units by tier (arterial wide, street medium, alley narrow). */
 function roadWidthOf(road, S) {
-  if (Number.isFinite(road.w) && road.w > 0) return road.w * 0.001;
+  if (Number.isFinite(road.w) && road.w > 0) return road.w > 1 ? road.w * 0.001 : road.w;
   if (road.tier === "arterial") return Math.max(0.036, S.dock.wBig * 0.72);
   if (road.tier === "alley") return Math.max(0.017, S.path * 1.55);
   return Math.max(0.026, S.path * 2.4);
+}
+
+function sampleWorldPolyline(pts, frac) {
+  const segs = [];
+  let total = 0;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len > 1e-6) { segs.push({ ax, az, bx, bz, len, s0: total, s1: total + len }); total += len; }
+  }
+  if (!segs.length) return null;
+  const target = clamp(frac, 0, 1) * total;
+  const seg = segs.find((s) => target <= s.s1 + 1e-9) ?? segs[segs.length - 1];
+  const u = clamp((target - seg.s0) / seg.len, 0, 1);
+  return {
+    x: seg.ax + (seg.bx - seg.ax) * u,
+    z: seg.az + (seg.bz - seg.az) * u,
+    tx: (seg.bx - seg.ax) / seg.len,
+    tz: (seg.bz - seg.az) / seg.len,
+  };
 }
 
 /** Two or three circles along a rectangle's longer axis for tight routing & obstacle clearance. */
@@ -174,7 +197,9 @@ function fillerObstacles(f) {
 const fitK = (m, w, d) => Math.min(w / (m.w / 1000), d / (m.d / 1000));
 
 function leisureListOf(spec, shape, B = null) {
-  let list = B?.leisureOnly ?? LEISURE[spec.look] ?? [];
+  if (spec.leisureStyle === "none") return [];
+  const lookKey = spec.leisureStyle && spec.leisureStyle !== "auto" ? spec.leisureStyle : spec.look;
+  let list = B?.leisureOnly ?? LEISURE[lookKey] ?? [];
   if (B?.leisureExclude) list = list.filter((e) => !B.leisureExclude.has(e.id));
   return list.filter((e) => e.needs !== "pond" || shape?.pond);
 }
@@ -214,7 +239,8 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
   const dockA = rnd() * Math.PI * 2;
   rnd();
 
-  const noInfra = (kind) => infraNone(spec.look, kind)
+  const noInfra = (kind) => (kind === "lamp" && spec.lampStyle === "none")
+    || infraNone(spec.look, kind)
     || (INFRA_KINDS.has(kind) && (
       (B?.stages?.allInfra?.has(kind) && !B.stages.unlockedInfra.has(kind))
       || B?.growth === "homes"
@@ -234,8 +260,34 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
   const { edge, inside, groundY } = shape;
 
   // ---- 1. Pick skeleton & coordinate frame (level-invariant!)
-  const skeleton = pickSkeleton(spec.look, spec.size, spec.seed, opts.skeletonId ?? null);
-  const mirror = opts.mirror != null ? !!opts.mirror : ((hashString(`${spec.seed}:tpl:mir:${spec.look}`) & 1) === 1);
+  const customTpl = B?.template?.skeleton?.slots?.length > 0 ? B.template : null;
+  let skeleton;
+  if (customTpl) {
+    const sk = customTpl.skeleton;
+    const rawPlaza = sk.plaza && typeof sk.plaza === "object" ? sk.plaza : null;
+    const plazaAt = Array.isArray(rawPlaza?.at) && rawPlaza.at.length === 2
+      ? rawPlaza.at
+      : [Number.isFinite(rawPlaza?.x) ? rawPlaza.x : 0, Number.isFinite(rawPlaza?.z) ? rawPlaza.z : 0];
+    skeleton = {
+      id: "custom-template",
+      name: "自定义模板",
+      ground: spec.groundOverride ?? customTpl.ground ?? "concrete",
+      plaza: rawPlaza ? { at: plazaAt, r: Number.isFinite(rawPlaza.r) ? rawPlaza.r : 0.16, surface: rawPlaza.surface ?? "flagstone" } : null,
+      roads: Array.isArray(sk.roads) ? sk.roads.filter((r) => Array.isArray(r?.pts) && r.pts.length >= 2).map((r) => ({
+        tier: r.tier ?? "street",
+        w: r.w,
+        surface: r.surface ?? "asphalt",
+        pts: r.pts,
+        rail: r.rail ?? null,
+      })) : [],
+      canal: sk.canal && Array.isArray(sk.canal.pts) && sk.canal.pts.length >= 2 ? sk.canal : null,
+      surfaces: Array.isArray(sk.surfaces) ? sk.surfaces : [],
+      slots: sk.slots,
+    };
+  } else {
+    skeleton = pickSkeleton(spec.look, spec.size, spec.seed, opts.skeletonId ?? null);
+  }
+  const mirror = customTpl ? false : (opts.mirror != null ? !!opts.mirror : ((hashString(`${spec.seed}:tpl:mir:${spec.look}`) & 1) === 1));
   const turnRad = B?.turn ? B.turn * DEG : 0;
   const skYaw = yawOf(Math.cos(dockA), Math.sin(dockA)) + turnRad;
   const R_sk = shape.maxEdge * 0.88;
@@ -296,8 +348,9 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
 
   // Level-scaled ground surface: lv1-2 stay natural (grass + starter dirt/gravel tracks + active pads)
   // rather than paving the entire island; lv3+ upgrades to full medieval dirt/outpost gravel/steampunk cinder!
-  const effectiveGround = level <= 2 ? "grass" : skeleton.ground;
+  const effectiveGround = spec.groundOverride ?? (customTpl ? (customTpl.ground ?? "concrete") : (level <= 2 ? "grass" : skeleton.ground));
   const rusticSurface = (surf) => {
+    if (customTpl) return surf ?? effectiveGround;
     if (level >= 3) return surf;
     if (surf === "grass" || surf === "dirt") return surf;
     if (spec.look === "medieval") return "dirt";
@@ -317,6 +370,37 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
         surface: skeleton.innerGround,
         layer: 1,
       });
+    }
+  }
+
+  // Layered custom ground surfaces from blueprint.template.skeleton.surfaces (unit-circle [-1..1] scaled by R_sk)
+  if (Array.isArray(skeleton.surfaces) && skeleton.surfaces.length) {
+    for (const sp of skeleton.surfaces) {
+      if (!sp || typeof sp !== "object") continue;
+      if (typeof sp.surface !== "string" || sp.surface === "auto" || !STYLE_GROUNDS.includes(sp.surface)) continue;
+      const layer = Number.isFinite(sp.layer) ? clamp(Math.round(sp.layer), 1, 4) : 2;
+      if (sp.kind === "rect") {
+        const su = Array.isArray(sp.at) ? sp.at[0] : (Number.isFinite(sp.x) ? sp.x : 0);
+        const sv = Array.isArray(sp.at) ? sp.at[1] : (Number.isFinite(sp.z) ? sp.z : 0);
+        const [x, z] = toWorld(su, sv, 0);
+        const w = Number.isFinite(sp.w) && sp.w > 0 ? (sp.w > 2 ? sp.w * 0.001 : sp.w * R_sk) : 0.14 * R_sk;
+        const d = Number.isFinite(sp.d) && sp.d > 0 ? (sp.d > 2 ? sp.d * 0.001 : sp.d * R_sk) : 0.14 * R_sk;
+        const yaw = skYaw + (Number.isFinite(sp.yaw) ? sp.yaw : 0);
+        surfacePatches.push({ kind: "rect", x, z, w, d, yaw, surface: sp.surface, layer });
+      } else if (sp.kind === "circle" || sp.kind === "disc") {
+        const su = Array.isArray(sp.at) ? sp.at[0] : (Number.isFinite(sp.x) ? sp.x : 0);
+        const sv = Array.isArray(sp.at) ? sp.at[1] : (Number.isFinite(sp.z) ? sp.z : 0);
+        const [x, z] = toWorld(su, sv, 0);
+        const rad = Number.isFinite(sp.r) && sp.r > 0 ? (sp.r > 2 ? sp.r * 0.001 : sp.r * R_sk) : 0.16 * R_sk;
+        surfacePatches.push({ kind: "disc", x, z, r: rad, surface: sp.surface, layer });
+      } else if (sp.kind === "poly" && Array.isArray(sp.pts) && sp.pts.length >= 3) {
+        const pts = sp.pts
+          .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+          .map(([u, v]) => toWorld(u, v, 0));
+        if (pts.length >= 3) {
+          surfacePatches.push({ kind: "poly", pts, surface: sp.surface, layer });
+        }
+      }
     }
   }
 
@@ -393,19 +477,44 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
     return true;
   });
 
-  // Steampunk canal + bridges
+  // Steampunk or custom template canal + bridges
   let canalWorld = null;
+  const customWater = [];
   const canalBridgeFillers = [];
   if (skeleton.canal) {
     const cPts = skeleton.canal.pts.map(([u, v]) => toWorld(u, v, 0.004));
-    const cW = Math.max(0.034, skeleton.canal.w * shape.maxEdge);
+    const rawCW = skeleton.canal.w;
+    const cW = Number.isFinite(rawCW) && rawCW > 0
+      ? (rawCW > 1 ? rawCW * 0.001 : Math.max(0.024, rawCW * shape.maxEdge))
+      : Math.max(0.034, 0.14 * shape.maxEdge);
     const bridges = [];
     for (let bi = 0; bi < (skeleton.canal.bridges ?? []).length; bi++) {
-      const b = skeleton.canal.bridges[bi];
-      const [bx, bz] = toWorld(b.at[0], b.at[1], 0.024);
-      const byaw = yawToWorld(b.yaw);
-      const bw = Math.max(0.032, (b.w ?? 0.044) * shape.maxEdge);
-      bridges.push({ x: bx, z: bz, yaw: byaw, w: bw, modelId: b.model ?? null });
+      const rawB = skeleton.canal.bridges[bi];
+      const b = typeof rawB === "number" && Number.isFinite(rawB)
+        ? { t: rawB }
+        : (rawB && typeof rawB === "object" ? rawB : null);
+      if (!b) continue;
+      let bx, bz, byaw;
+      if (Number.isFinite(b.t)) {
+        const sp = sampleWorldPolyline(cPts, b.t);
+        if (!sp) continue;
+        bx = sp.x; bz = sp.z;
+        byaw = Number.isFinite(b.yaw) ? (customTpl ? skYaw + b.yaw : yawToWorld(b.yaw)) : yawOf(sp.tx, sp.tz);
+      } else {
+        const bu = Array.isArray(b.at) ? b.at[0] : (b.x ?? 0);
+        const bv = Array.isArray(b.at) ? b.at[1] : (b.z ?? 0);
+        [bx, bz] = toWorld(bu, bv, 0.024);
+        byaw = customTpl ? skYaw + (Number.isFinite(b.yaw) ? b.yaw : 0) : yawToWorld(b.yaw);
+      }
+      const rawBW = b.w;
+      const bw = Number.isFinite(rawBW) && rawBW > 0
+        ? (rawBW > 1 ? rawBW * 0.001 : Math.max(0.024, rawBW * shape.maxEdge))
+        : Math.max(0.032, 0.044 * shape.maxEdge);
+      const rawLen = b.len;
+      const blen = Number.isFinite(rawLen) && rawLen > 0
+        ? (rawLen > 1 ? rawLen * 0.001 : rawLen * shape.maxEdge)
+        : cW * 1.45;
+      bridges.push({ x: bx, z: bz, yaw: byaw, w: bw, len: blen, modelId: b.model ?? null });
       // Bridge approach route nodes & keepout along bridge ramp axis (local X of canal-bridge!)
       const rx = Math.cos(byaw), rz = -Math.sin(byaw);
       const px = -rz, pz = rx;
@@ -443,6 +552,9 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
       }
     }
     canalWorld = { pts: cPts, w: cW, bridges };
+    if (customTpl) {
+      customWater.push({ kind: skeleton.canal.kind ?? "canal", pts: cPts, w: cW, bridges });
+    }
     // Add water obstacle circles along canal EXCEPT at bridge spans or plaza stroll loop, plus bank-side route nodes!
     for (let i = 0; i + 1 < cPts.length; i++) {
       const [ax, az] = cPts[i], [bx, bz] = cPts[i + 1];
@@ -720,21 +832,95 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
     });
   };
 
-  for (let si = 0; si < skeleton.slots.length; si++) {
-    const slot = skeleton.slots[si];
-    const matching = styleTemplates.filter((t) =>
-      slot.accepts.some((a) => t.id === a || t.tags.includes(a)));
-    if (!matching.length) continue;
-    const unused = matching.filter((t) => !usedTplIds.has(t.id));
-    const pool = unused.length ? unused : matching;
-    const pickIdx = hashString(`${spec.seed}:tpl:slot:${si}:${skeleton.id}`) % pool.length;
-    const tpl = pool[pickIdx];
-    usedTplIds.add(tpl.id);
+  const zoneGroundPatches = [];
+  if (customTpl) {
+    for (let si = 0; si < skeleton.slots.length; si++) {
+      const slot = skeleton.slots[si];
+      if (!slot || typeof slot.template !== "string") continue;
+      const blk = customTpl.blocks?.[slot.template];
+      if (!blk || typeof blk !== "object") continue;
+      const su = Array.isArray(slot.at) ? slot.at[0] : (Number.isFinite(slot.x) ? slot.x : 0);
+      const sv = Array.isArray(slot.at) ? slot.at[1] : (Number.isFinite(slot.z) ? slot.z : 0);
+      const [cx, cz] = toWorld(su, sv, 0.024);
+      const syaw = skYaw + (Number.isFinite(slot.yaw) ? slot.yaw : 0);
+      const bw = Number.isFinite(slot.w) && slot.w > 0
+        ? (slot.w > 1 ? slot.w * 0.001 : slot.w * R_sk)
+        : ((Number.isFinite(blk.w) ? blk.w : Array.isArray(blk.size) ? blk.size[0] : 100) * 0.001);
+      const bd = Number.isFinite(slot.d) && slot.d > 0
+        ? (slot.d > 1 ? slot.d * 0.001 : slot.d * R_sk)
+        : ((Number.isFinite(blk.d) ? blk.d : Array.isArray(blk.size) ? blk.size[1] : 100) * 0.001);
+      const slotMinLevel = Number.isFinite(slot.minLevel) ? clamp(Math.round(slot.minLevel), 1, 6) : 1;
+      const zone = typeof slot.zone === "string" ? slot.zone : "commercial";
+      if (typeof blk.ground === "string" && blk.ground !== "auto" && level >= slotMinLevel) {
+        const patch = { kind: "rect", x: cx, z: cz, w: bw, d: bd, yaw: syaw, surface: blk.ground, layer: 2, slotIdx: si, templateId: slot.template, zone };
+        surfacePatches.push(patch);
+        zoneGroundPatches.push(patch);
+      }
+      if (slot.role === "park" || slot.role === "plaza") {
+        designedSpaces.push({ kind: slot.role, x: cx, z: cz, r: Math.max(bw, bd) * 0.52 });
+      }
+      for (let ii = 0; ii < (blk.items ?? []).length; ii++) {
+        const it = blk.items[ii];
+        if (!it || typeof it !== "object") continue;
+        const lx = (Number.isFinite(it.x) ? it.x : 0) * 0.001;
+        const lz = (Number.isFinite(it.z) ? it.z : 0) * 0.001;
+        const [dx, dz] = rotY(lx, lz, syaw);
+        const ix = cx + dx, iz = cz + dz;
+        const iyaw = syaw + (Number.isFinite(it.yaw) ? it.yaw : 0);
+        const itemMinLv = Math.max(slotMinLevel, Number.isFinite(it.minLevel) ? clamp(Math.round(it.minLevel), 1, 6) : 1);
+        const itemMaxLv = Number.isFinite(it.maxLevel) ? clamp(Math.round(it.maxLevel), 1, 6) : 6;
+        const key = `${slot.id ?? `tpl:${si}`}:${slot.template}:${ii}`;
+        const kind = it.kind ?? (it.home ? "home" : (it.model || it.resolvedModel) ? "model" : it.tree ? "tree" : it.prop ? "prop" : null);
+        if (kind === "home") {
+          allHomeSlots.push({
+            x: ix, z: iz, yaw: iyaw, fx: Math.sin(iyaw), fz: Math.cos(iyaw),
+            houseKind: it.houseKind ?? null, slotIdx: si, itemIdx: ii, lotKey: key,
+            slotCx: cx, slotCz: cz, slotYaw: syaw, slotW: bw, slotD: bd, zone,
+          });
+        } else if (kind === "model") {
+          const mid = typeof it.model === "string" ? it.model : it.resolvedModel?.id ?? `custom:${ii}`;
+          allModelItems.push({
+            modelId: mid,
+            resolvedCustomModel: it.resolvedModel ?? null,
+            x: ix, z: iz, yaw: iyaw,
+            k: Number.isFinite(it.scale) && it.scale > 0 ? clamp(it.scale, 0.2, 4) : (Number.isFinite(it.k) && it.k > 0 ? it.k : 1),
+            minLevel: itemMinLv, maxLevel: itemMaxLv,
+            slotIdx: si, itemIdx: ii, lotKey: key,
+            templateId: slot.template,
+            reason: `模板:${slot.template}`,
+            slotCx: cx, slotCz: cz, slotYaw: syaw, slotW: bw, slotD: bd,
+            zone,
+          });
+        } else if (kind === "tree") {
+          allTreeItems.push({ kind: it.tree ?? it.treeKind ?? "round", x: ix, z: iz, minLevel: itemMinLv, slotIdx: si });
+        } else if (kind === "prop") {
+          const pKind = it.prop ?? it.model;
+          if (typeof pKind === "string") allPropItems.push({ kind: pKind, x: ix, z: iz, yaw: iyaw, minLevel: itemMinLv, slotIdx: si });
+        }
+      }
+      slotPlans.push({
+        index: si, id: slot.id ?? `slot:${si}`, templateId: slot.template, templateName: slot.template,
+        ground: blk.ground ?? effectiveGround, zone,
+        x: cx, z: cz, yaw: syaw, w: bw, d: bd, scale: 1, minLevel: slotMinLevel, flipped: false,
+      });
+    }
+  } else {
+    for (let si = 0; si < skeleton.slots.length; si++) {
+      const slot = skeleton.slots[si];
+      const matching = styleTemplates.filter((t) =>
+        slot.accepts.some((a) => t.id === a || t.tags.includes(a)));
+      if (!matching.length) continue;
+      const unused = matching.filter((t) => !usedTplIds.has(t.id));
+      const pool = unused.length ? unused : matching;
+      const pickIdx = hashString(`${spec.seed}:tpl:slot:${si}:${skeleton.id}`) % pool.length;
+      const tpl = pool[pickIdx];
+      usedTplIds.add(tpl.id);
 
-    const slotFlip = tpl.tags.includes("homes") && ((hashString(`${spec.seed}:tpl:flip:${si}`) & 1) === 1);
-    const [cx, cz] = toWorld(slot.at[0], slot.at[1], 0.044);
-    const syaw = yawToWorld(slot.yaw);
-    registerTemplateAt(tpl, cx, cz, syaw, slot.minLevel ?? 1, si, slotFlip, 1, slot.cell ?? null);
+      const slotFlip = tpl.tags.includes("homes") && ((hashString(`${spec.seed}:tpl:flip:${si}`) & 1) === 1);
+      const [cx, cz] = toWorld(slot.at[0], slot.at[1], 0.044);
+      const syaw = yawToWorld(slot.yaw);
+      registerTemplateAt(tpl, cx, cz, syaw, slot.minLevel ?? 1, si, slotFlip, 1, slot.cell ?? null);
+    }
   }
 
   yield "t-slots";
@@ -887,7 +1073,22 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
     for (let mi = 0; mi < allModelItems.length; mi++) {
       const it = allModelItems[mi];
       if (!predicate(it)) continue;
-      const resolved = resolveTemplateModel(spec.look, it.modelId);
+      let resolved;
+      if (it.resolvedCustomModel) {
+        const cm = it.resolvedCustomModel;
+        resolved = {
+          kind: "custom",
+          w: cm.w, d: cm.d, h: cm.h,
+          build: cm.build ?? null,
+          model: cm.model ?? null,
+          isAi: !!cm.isAi,
+          triangles: Number.isFinite(cm.triangles) ? cm.triangles : 0,
+          name: cm.name ?? it.modelId,
+          minLevel: cm.minLevel ?? 1,
+        };
+      } else {
+        resolved = resolveTemplateModel(spec.look, it.modelId);
+      }
       if (!resolved) continue;
       if (resolved.kind === "planned" && !opts.allowPlaceholders) continue;
       if (B?.fillerExclude?.has(it.modelId)) continue;
@@ -993,16 +1194,19 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
         zone: it.zone,
         radialU: clamp(Math.hypot(x, z) / Math.max(0.1, shape.maxEdge), 0, 1),
         plotKey: pk,
-        model: resolved.kind === "real" ? resolved.model : null,
+        model: (resolved.kind === "real" || resolved.kind === "custom") ? (resolved.model ?? null) : null,
+        ...(resolved.build ? { build: resolved.build } : {}),
+        ...(resolved.kind === "custom" ? { rawW: resolved.w, rawD: resolved.d, rawH: resolved.h, name: resolved.name } : {}),
         placeholder: resolved.kind === "planned",
         placeholderMeta: resolved.kind === "planned" ? resolved.meta : null,
         id: it.modelId,
         central: it.zone === "core" ? 1 : 0.6,
         landmark: it.modelId === "cathedral" || it.modelId === "castle-keep" || it.modelId === "cooling-tower" || it.modelId === "airship-mast",
-        isAi: false, triangles: 0,
+        isAi: !!resolved.isAi, triangles: resolved.triangles ?? 0,
         variant: hashString(`${spec.seed}:${it.lotKey}`) & 0xffff,
         fromTemplate: true,
         templateId: it.templateId,
+        reason: it.reason ?? `模板:${it.templateId}`,
       });
     }
   };
@@ -1074,7 +1278,7 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
   }
 
   // Guarantee at least 1 level-1 style model on a camp (e.g. town-well / container-stack / brick-warehouse)
-  if (fillers.length === 0 && cap > 0 && densityK > 0) {
+  if (!customTpl && fillers.length === 0 && cap > 0 && densityK > 0) {
     const lv1Id = spec.look === "medieval" ? "town-well" : spec.look === "outpost" ? "container-stack" : "brick-warehouse";
     if (!B?.fillerExclude?.has(lv1Id)) {
       const res = resolveTemplateModel(spec.look, lv1Id);
@@ -1141,7 +1345,7 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
 
   if (B?.houses) {
     for (const h of houses) {
-      const m = resolveHouseReplacement(B.houses, h.floors);
+      const m = resolveHouseReplacement(B.houses, h.floors, h.i);
       if (!m) continue;
       const k = Math.min(1, fitK(m, h.w, h.d)), w = (m.w / 1000) * k, d = (m.d / 1000) * k, back = (h.d - d) / 2;
       h.custom = {
@@ -1150,6 +1354,7 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
         rawW: m.w, rawD: m.d, rawH: m.h,
         x: h.x - Math.sin(h.yaw) * back, z: h.z - Math.cos(h.yaw) * back,
         isAi: !!m.isAi, triangles: Number.isFinite(m.triangles) ? m.triangles : 0,
+        ...(m.door && typeof m.door === "object" ? { door: m.door } : {}),
       };
     }
   }
@@ -1921,6 +2126,8 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
     innerGround: skeleton.innerGround ?? null,
     innerPoly: level >= 3 ? innerPolyWorld : null,
     surfacePatches,
+    zoneGroundPatches,
+    customWater,
     canal: canalWorld,
     templateReport,
     designedSpaces,

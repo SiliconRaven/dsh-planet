@@ -127,7 +127,7 @@ export function apply(ctx, config) {
 
   // one-line summaries: GET /api/dsh-planet/summaries?ids=a,b
   const storeDir = resolveStoreDir(config);
-  if (process.platform === "linux" && !storeDir.startsWith("/mnt/")) {
+  if (process.platform === "linux" && (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) && !storeDir.startsWith("/mnt/")) {
     ctx.logger?.warn?.("[dsh-planet] summary store is not on a Windows drive; a Windows UI will not see this Host's summaries (set config.storeDir)");
   }
   routes.push(...startSummaries(ctx, { storeDir, configSummary: config?.summary }).routes);

@@ -1,12 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createAssetStore, islandBlueprint, resolveHouseReplacement } from "../src/scene/blueprint.js";
+import { ISLAND_TRIANGLES, createAssetStore, islandBlueprint, resolveHouseReplacement } from "../src/scene/blueprint.js";
 import { layoutIsland, readBlueprint, resolveHouseReplacement as resolveHouseReplacementIslands } from "../src/scene/islands.js";
 import { formatIslandMap } from "../src/scene/islandMap.js";
 import { computeAnchorSlots, pickFillerForZone } from "../src/scene/zoning.js";
 import { checkBlockModelGeometry, evaluateIslandQuality } from "../src/scene/presetQuality.js";
-import { draftQuality, islandSnapshot, layoutInputs } from "../src/scene/islandLayoutHost.js";
+import { draftQuality, computeMapDiff, islandSnapshot, layoutInputs } from "../src/scene/islandLayoutHost.js";
 import { polyDist } from "../src/scene/plan.js";
+import { bpStyle } from "../src/client/blueprintWorld.js";
+import {
+  LAMP_STYLES, MAX_AI_MODEL_TRIANGLES, MAX_AI_RAW_TRIANGLES, QUALITY_PROFILES,
+  ROAD_MARKINGS, STYLE_GROUNDS, hasRecipeFields, pruneAiModelBudget,
+} from "../src/shared/recipe.js";
 
 const A1 = "asset-11111111-1111-4111-8111-111111111111";
 const A2 = "asset-22222222-2222-4222-8222-222222222222";
@@ -38,7 +43,9 @@ function makeIsland(overrides = {}) {
       size: overrides.size ?? 2.2,
       level: overrides.level ?? 6,
       lively: true,
-      houses: Array.from({ length: overrides.houses ?? 6 }, (_, i) => ({ floors: 1 + (i % 3) })),
+      houses: Array.isArray(overrides.floors)
+        ? overrides.floors.map((floors) => ({ floors }))
+        : Array.from({ length: overrides.houses ?? 6 }, (_, i) => ({ floors: 1 + (i % 3) })),
       specialty: overrides.specialty ?? [{ kind: "workshop", share: 0.4 }, { kind: "library", share: 0.3 }],
     },
     style: {
@@ -466,17 +473,27 @@ test("7. Skyline height ratio (>1.35× radius), tall crowding diagnostics, model
 
   // 7b. Oversized skyline (> 1.35 * islandRadiusMm) + tightly packed tall custom towers (h=220mm, edge gap=10mm -> h/gap = 22 > 10)
   const superTallH = (rMm * 1.6) / 1000;
+  const noopBuild = () => {};
+  const tx = 0.06, tz = 0.06;
   const crowdedL = {
     ...baseL,
+    streets: [],
+    houses: baseL.houses.map((h, idx) => (
+      Math.hypot(h.x - tx, h.z - tz) < 0.09 || Math.hypot(h.x - (tx + 0.05), h.z - tz) < 0.09
+        ? { ...h, x: 0.14 + idx * 0.01, z: -0.16 }
+        : h
+    )),
     fillers: [
-      { id: A1, name: "摩天针塔", isAi: true, anchor: false, zone: "core", x: 0.06, z: 0.06, yaw: 0, w: 0.04, d: 0.04, h: superTallH, k: 1 },
-      { id: A2, name: "紧邻高楼", isAi: true, anchor: false, zone: "core", x: 0.11, z: 0.06, yaw: 0, w: 0.04, d: 0.04, h: 0.22, k: 1 },
+      ...baseL.fillers.filter((f) => Math.hypot(f.x - tx, f.z - tz) > 0.09 && Math.hypot(f.x - (tx + 0.05), f.z - tz) > 0.09 && Math.hypot(f.x - 0.15, f.z + 0.16) > 0.09),
+      { id: A1, name: "摩天针塔", isAi: true, anchor: false, zone: "core", x: tx, z: tz, yaw: 0, w: 0.04, d: 0.04, h: superTallH, k: 1, build: noopBuild },
+      { id: A2, name: "紧邻高楼", isAi: true, anchor: false, zone: "core", x: tx + 0.05, z: tz, yaw: 0, w: 0.04, d: 0.04, h: 0.22, k: 1, build: noopBuild },
     ],
   };
   const qBad = evaluateIslandQuality(baseSnap.island, crowdedL, null, { checkWalk: false });
   assert.ok(qBad.skylineWarnings.some((w) => w.includes("tall-skyline") && w.includes("1.35")), `expected skyline warning: ${qBad.skylineWarnings.join("; ")}`);
   assert.ok(qBad.crowdingWarnings.some((w) => w.includes("建筑过密遮挡") && w.includes("间距")), `expected crowding warning: ${qBad.crowdingWarnings.join("; ")}`);
-  assert.equal(qBad.pass, false);
+  assert.equal(qBad.pass, true, `soft skyline/crowding warnings do not fail pass when hard errors are 0, got errors=${qBad.errors.join("; ")}`);
+  assert.deepEqual(qBad.errors, []);
 
   // 7c. draftQuality returns scaleMin/scaleMax/finalW/finalD/finalH on modelSummary + top-level maxHeightRatio & islandRadiusMm
   const bp = {
@@ -539,4 +556,509 @@ test("8. ringGrid / empty waterfront zone notes '(无可用地块，请勿放锚
   assert.ok(aWf2.includes("(无可用地块，请勿放锚点)"));
   assert.doesNotMatch(aWf2, /\(-?\d+\.\d+,-?\d+\.\d+\)/, `must omit road-overlapping waterfront coords: ${aWf2}`);
 });
+
+test("9. blueprint.template: data-driven skeleton + canal/bridges + custom block templates respect minLevel and place homes/models", async () => {
+  const blocks = {
+    [A1]: boxModel(48, 120, 44, "#38f2ff"),
+    [A2]: boxModel(36, 64, 36, "#ffd166"),
+  };
+  const assets = [
+    { id: A1, name: "陆家嘴金融塔", type: "blocks", size: [48, 120, 44], triangles: 12, at: 1, url: `/a/${A1}.json` },
+    { id: A2, name: "外滩老洋房", type: "blocks", size: [36, 64, 36], triangles: 12, at: 1, url: `/a/${A2}.json` },
+  ];
+  const store = createAssetStore({ fetchImpl: fakeFetch(blocks) });
+  const bp = {
+    v: 2,
+    template: {
+      ground: "concrete",
+      skeleton: {
+        plaza: { x: 0, z: 0, r: 0.14, surface: "flagstone" },
+        roads: [
+          { tier: "arterial", w: 32, surface: "asphalt", pts: [[-0.75, 0], [0.75, 0]] },
+        ],
+        canal: {
+          kind: "river",
+          w: 36,
+          pts: [[0.0, -0.82], [0.0, 0.82]],
+          bridges: [{ t: 0.5, w: 28, len: 52 }],
+        },
+        slots: [
+          { id: "lujiazui", zone: "core", x: 0.42, z: -0.32, w: 0.36, d: 0.32, yaw: 0, template: "cbd" },
+          { id: "bund", zone: "commercial", x: -0.42, z: 0.32, w: 0.36, d: 0.32, yaw: 0, template: "historic" },
+          { id: "res-block", zone: "residential", x: -0.40, z: -0.34, w: 0.36, d: 0.32, yaw: 0, template: "living" },
+        ],
+      },
+      blocks: {
+        cbd: {
+          w: 110, d: 100, ground: "asphalt",
+          items: [
+            { kind: "model", model: A1, x: 0, z: 0, yaw: 0, scale: 1, minLevel: 3 },
+            { kind: "tree", tree: "round", x: 34, z: 24, minLevel: 1 },
+          ],
+        },
+        historic: {
+          w: 100, d: 90, ground: "flagstone",
+          items: [
+            { kind: "model", model: A2, x: 0, z: 0, yaw: 0, scale: 1, minLevel: 1 },
+          ],
+        },
+        living: {
+          w: 110, d: 100, ground: "cobble",
+          items: [
+            { kind: "home", x: -24, z: 0, yaw: 0 },
+            { kind: "home", x: 24, z: 0, yaw: 0 },
+          ],
+        },
+      },
+    },
+  };
+  assert.equal(hasRecipeFields(bp), true);
+
+  const islLv6 = makeIsland({ id: "ws:tpl-shanghai", houseStyle: "cyberpunk", biome: "city", size: 2.2, level: 6, houses: 4, seed: 8080, bp });
+  islandBlueprint(islLv6, { assets, store });
+  await settle();
+  const res6 = islandBlueprint(islLv6, { assets, store });
+  const L6 = layoutIsland(islLv6, { bp: res6.bp, extraLots: res6.extraLots });
+
+  assert.equal(L6.templateMode, true);
+  assert.equal(L6.houses.length, 4, "exact home count preserved with overflow safety net");
+  assert.ok(L6.fillers.some((f) => f.id === A1 && f.reason === "模板:cbd"), "A1 placed with reason 模板:cbd at Lv.6");
+  assert.ok(L6.fillers.some((f) => f.id === A2 && f.reason === "模板:historic"), "A2 placed with reason 模板:historic at Lv.6");
+  assert.ok(L6.customWater.length === 1 && L6.customWater[0].bridges.length === 1, "canal + bridge emitted in L.customWater");
+  assert.ok(L6.zoneGroundPatches.length >= 2, "block ground patches emitted");
+  assert.equal(L6.effectiveGround, "concrete");
+
+  // At Lv.1, minLevel: 3 model A1 is NOT placed yet, while minLevel: 1 model A2 IS placed
+  const islLv1 = makeIsland({ id: "ws:tpl-shanghai", houseStyle: "cyberpunk", biome: "city", size: 2.2, level: 1, houses: 4, seed: 8080, bp });
+  const res1 = islandBlueprint(islLv1, { assets, store });
+  const L1 = layoutIsland(islLv1, { bp: res1.bp, extraLots: res1.extraLots });
+  assert.ok(!L1.fillers.some((f) => f.id === A1), "A1 waits until minLevel 3");
+  assert.ok(L1.fillers.some((f) => f.id === A2), "A2 active at Lv.1");
+});
+
+test("10. blueprint.lots: key-specific model, mergeWith union footprint, setback/gap, and reason in islandMap", async () => {
+  const baseIsl = makeIsland({ id: "ws:lots-ctrl", houseStyle: "cottage", biome: "meadow", size: 2.0, level: 6, houses: 4, seed: 4411 });
+  const baseL = layoutIsland(baseIsl);
+  const candidateLots = baseL.plan.lots.filter((l) => l && l.lotKey && l.use !== "extra" && !l.pass1Void);
+  assert.ok(candidateLots.length >= 3);
+  const primary = candidateLots[0];
+  // Pick closest neighbor to primary for mergeWith
+  const neighbor = [...candidateLots.slice(1)].sort((a, b) => Math.hypot(a.x - primary.x, a.z - primary.z) - Math.hypot(b.x - primary.x, b.z - primary.z))[0];
+  const third = candidateLots.find((l) => l !== primary && l !== neighbor);
+
+  const blocks = {
+    [A1]: boxModel(80, 90, 60, "#45e0ff"),
+    [A2]: boxModel(40, 50, 40, "#ff4fd8"),
+  };
+  const assets = [
+    { id: A1, name: "合并巨构", type: "blocks", size: [80, 90, 60], triangles: 12, at: 1, url: `/a/${A1}.json` },
+    { id: A2, name: "退让小馆", type: "blocks", size: [40, 50, 40], triangles: 12, at: 1, url: `/a/${A2}.json` },
+  ];
+  const store = createAssetStore({ fetchImpl: fakeFetch(blocks) });
+  const bp = {
+    v: 2,
+    lots: {
+      [primary.lotKey]: { model: A1, mergeWith: [neighbor.lotKey], scale: 1.1 },
+      [third.lotKey]: { model: A2, setback: 12, gap: 6, yaw: 0.5 },
+    },
+  };
+  assert.equal(hasRecipeFields(bp), true);
+
+  const isl = makeIsland({ id: "ws:lots-ctrl", houseStyle: "cottage", biome: "meadow", size: 2.0, level: 6, houses: 4, seed: 4411, bp });
+  islandBlueprint(isl, { assets, store });
+  await settle();
+  const resolved = islandBlueprint(isl, { assets, store });
+  const L = layoutIsland(isl, { bp: resolved.bp, extraLots: resolved.extraLots });
+
+  const mergedFiller = L.fillers.find((f) => f.lotKey === primary.lotKey && f.id === A1);
+  assert.ok(mergedFiller, "merged primary lot placed A1");
+  assert.equal(mergedFiller.reason, "lots合并");
+  assert.equal(mergedFiller.k, 1.1);
+  const absorbedLot = L.plan.lots.find((l) => l.lotKey === neighbor.lotKey);
+  assert.equal(absorbedLot.mergedInto, primary.lotKey, "neighbor lot absorbed into primary");
+  assert.ok(!L.fillers.some((f) => f.lotKey === neighbor.lotKey), "no filler placed on absorbed lot");
+
+  const mergedLot = L.plan.lots.find((l) => l.lotKey === primary.lotKey);
+  assert.ok(mergedLot.w * mergedLot.d > primary.w * primary.d, "merged lot expanded to union area");
+
+  const thirdFiller = L.fillers.find((f) => f.lotKey === third.lotKey && f.id === A2);
+  assert.ok(thirdFiller, "third lot placed A2");
+  assert.equal(thirdFiller.reason, "lots指定");
+  assert.equal(thirdFiller.yaw, 0.5);
+  // Setback shifted center away from street along -front by 12mm
+  const expectedX = third.x - third.fx * 0.012;
+  const expectedZ = third.z - third.fz * 0.012;
+  assert.ok(Math.hypot(thirdFiller.x - expectedX, thirdFiller.z - expectedZ) < 1e-6, "setback shifted lot center by 12mm");
+  const thirdLot = L.plan.lots.find((l) => l.lotKey === third.lotKey);
+  assert.ok(Math.abs(thirdLot.w - Math.max(0.012, third.w - 0.012)) < 1e-6, "gap shrank lot width by 2*gap");
+
+  const map = formatIslandMap(L, { assets, blueprint: { current: bp } });
+  assert.ok(map.includes(`[${primary.lotKey}]`), "islandMap prints [lotKey]");
+  assert.ok(map.includes("原因:lots合并"), "islandMap prints 原因:lots合并");
+  assert.ok(map.includes("原因:lots指定"), "islandMap prints 原因:lots指定");
+});
+
+test("11. blueprint.terrain: custom roads, river/bridges, plaza, and zoneGround patches", () => {
+  const bp = {
+    v: 2,
+    terrain: {
+      roads: [{ tier: "arterial", w: 36, pts: [[-0.75, 0.1], [0.75, 0.1]] }],
+      water: [{ kind: "river", w: 34, pts: [[0.15, -0.8], [0.15, 0.8]], bridges: [{ t: 0.5, w: 28, len: 50 }] }],
+      plaza: { x: -0.1, z: -0.1, r: 0.15 },
+      zoneGround: { core: "asphalt", commercial: "flagstone", all: "concrete" },
+    },
+  };
+  assert.equal(hasRecipeFields(bp), true);
+  const isl = makeIsland({ id: "ws:terrain-test", houseStyle: "cottage", biome: "meadow", size: 2.0, level: 5, houses: 4, seed: 5512, bp });
+  const resolved = islandBlueprint(isl, { assets: [] });
+  const L = layoutIsland(isl, { bp: resolved.bp, extraLots: resolved.extraLots });
+
+  assert.equal(L.customWater.length, 1);
+  assert.equal(L.customWater[0].kind, "river");
+  assert.equal(L.customWater[0].bridges.length, 1);
+  assert.ok(L.streets.some((st) => st.pts?.length >= 2), "streets include custom terrain road");
+  assert.ok(L.zoneGroundPatches.some((p) => p.surface === "asphalt" && p.zone === "core"), "core zoneGround patch emitted");
+  assert.ok(L.zoneGroundPatches.some((p) => p.surface === "flagstone" && p.zone === "commercial"), "commercial zoneGround patch emitted");
+  assert.equal(L.effectiveGround, "concrete");
+  assert.equal(L.houses.length, 4, "all homes placed cleanly around custom water/roads");
+});
+
+test("12. Decoupled blueprint.style (ground, roadMarkings, lampStyle, leisureStyle) flows through blueprintWorld & islands", () => {
+  assert.ok(STYLE_GROUNDS.includes("asphalt") && ROAD_MARKINGS.includes("dashed") && LAMP_STYLES.includes("modern") && QUALITY_PROFILES.includes("denseCity"));
+  const baseStyle = { houseStyle: "cyberpunk", biome: "city", terrain: "plain", palette: 0, extras: [], preset: "cyber", custom: false };
+  const styled = bpStyle(baseStyle, { ground: "asphalt", roadMarkings: "dashed", lampStyle: "none", leisureStyle: "none" });
+  assert.equal(styled.ground, "asphalt");
+  assert.equal(styled.roadMarkings, "dashed");
+  assert.equal(styled.lampStyle, "none");
+  assert.equal(styled.leisureStyle, "none");
+  assert.equal(hasRecipeFields({ v: 2, style: { ground: "asphalt" } }), true);
+
+  const isl = makeIsland({ id: "ws:decoupled", houseStyle: "cyberpunk", biome: "city", size: 2.0, level: 5, houses: 4, seed: 6123 });
+  isl.style = styled;
+  const L = layoutIsland(isl);
+  assert.equal(L.spec.groundOverride, "asphalt");
+  assert.equal(L.spec.roadMarkings, "dashed");
+  assert.equal(L.spec.lampStyle, "none");
+  assert.equal(L.spec.leisureStyle, "none");
+  assert.equal(L.effectiveGround, "asphalt");
+  assert.equal(L.leisure.length, 0, "leisureStyle: 'none' suppresses leisure pieces");
+  assert.equal(L.props.filter((p) => p.kind === "lamp").length, 0, "lampStyle: 'none' suppresses lamps");
+
+  // Cross-style leisureStyle: cyberpunk island using chinese leisure pieces
+  const islCross = makeIsland({ id: "ws:decoupled-cross", houseStyle: "cyberpunk", biome: "city", size: 2.0, level: 5, houses: 4, seed: 6123 });
+  islCross.style = bpStyle(baseStyle, { lampStyle: "modern", leisureStyle: "chinese" });
+  const LCross = layoutIsland(islCross);
+  assert.equal(LCross.spec.lampStyle, "modern");
+  assert.equal(LCross.spec.leisureStyle, "chinese");
+  assert.ok(LCross.leisure.length >= 1, "cross-style leisure placed");
+});
+
+test("13. Two-tier quality (errors vs warnings) & qualityProfile: 'denseCity' relaxes skyline & crowding thresholds", () => {
+  const entry = {
+    key: "ws:dense-sh", title: "陆家嘴", kind: "workspace", level: 6, size: 1.8,
+    style: { houseStyle: "cyberpunk", biome: "city", terrain: "plain", palette: 0, extras: [] },
+    layout: { seed: 901, floors: [2, 2, 2, 2], specialty: [], lively: true },
+  };
+  const catalog = {
+    styles: ["cyberpunk"], biomes: ["city"], terrains: ["plain"], extras: [], coasts: [], plans: ["ringGrid"],
+    fillers: {}, leisure: {}, islands: [entry], radius: 1.4,
+  };
+  const baseSnap = islandSnapshot(entry, null, 0, catalog);
+  const baseL = layoutIsland(baseSnap.island, layoutInputs(baseSnap));
+  const rMm = Math.round(baseL.rN * 1000);
+
+  // Two tall towers (1.8× radius > 1.35 but <= 2.2) separated by 14mm edge gap (h/gap ≈ 15..20: > 10 default, < 24 denseCity)
+  const h1 = (rMm * 1.8) / 1000; // ~453mm
+  const h2 = 0.21;               // 210mm -> gap=14mm -> pairRatio = 210/14 = 15 (>8 default, <=18 denseCity)
+  const noopBuild = () => {};
+  const shanghaiL = {
+    ...baseL,
+    streets: [],
+    fillers: [
+      { id: A1, name: "中心大厦", isAi: true, anchor: true, anchorAt: "plaza.center", landmark: true, zone: "core", x: 0, z: 0, yaw: 0, w: 0.04, d: 0.04, h: h1, k: 1, build: noopBuild },
+      { id: A2, name: "环球金融", isAi: true, anchor: false, zone: "core", x: 0.08, z: 0.08, yaw: 0, w: 0.04, d: 0.04, h: h2, k: 1, build: noopBuild },
+      { id: A3, name: "金茂大厦", isAi: true, anchor: false, zone: "core", x: 0.134, z: 0.08, yaw: 0, w: 0.04, d: 0.04, h: h2, k: 1, build: noopBuild },
+    ],
+  };
+
+  // Under "default": pass === true (0 hard errors), soft skyline + crowding warnings emitted
+  const qDef = evaluateIslandQuality(baseSnap.island, shanghaiL, null, { checkWalk: false, qualityProfile: "default" });
+  assert.equal(qDef.pass, true, `default profile passes with 0 hard errors, got errors=${qDef.errors.join("; ")}`);
+  assert.deepEqual(qDef.errors, []);
+  assert.ok(qDef.skylineWarnings.length > 0, "default profile emits tall-skyline warning");
+  assert.ok(qDef.crowdingWarnings.length > 0, "default profile emits crowding warning");
+  assert.ok(qDef.warnings.length >= 2);
+
+  // Under "denseCity": pass === true AND zero skyline/crowding warnings!
+  const qDense = evaluateIslandQuality(baseSnap.island, shanghaiL, null, { checkWalk: false, qualityProfile: "denseCity" });
+  assert.equal(qDense.pass, true);
+  assert.deepEqual(qDense.errors, []);
+  assert.deepEqual(qDense.skylineWarnings, [], `denseCity should clear 1.8× skyline warning: ${qDense.skylineWarnings.join("; ")}`);
+  assert.deepEqual(qDense.crowdingWarnings, [], `denseCity should clear dense urban crowding warning: ${qDense.crowdingWarnings.join("; ")}`);
+
+  // draftQuality surfaces errors, warnings, problems === errors, and qualityProfile
+  const bpDense = { v: 2, qualityProfile: "denseCity", anchors: [{ model: A1, at: "plaza.center" }] };
+  const assets = [{ id: A1, name: "中心大厦", type: "blocks", size: [40, Math.round(rMm * 1.8), 40], triangles: 12, at: 1 }];
+  const snapDense = { ...islandSnapshot(entry, bpDense, 1, catalog), assets };
+  const dq = draftQuality(snapDense, layoutInputs(snapDense, new Map([[A1, boxModel(40, Math.round(rMm * 1.8), 40).parts]])), [6]);
+  assert.equal(dq.qualityProfile, "denseCity");
+  assert.deepEqual(dq.problems, dq.errors);
+  assert.ok(!dq.warnings.some((w) => w.includes("tall-skyline")));
+});
+
+test("14. computeMapDiff detects added, removed, moved, and changed buildings with concise summary", () => {
+  const prevL = {
+    houses: [{ i: 0, lotKey: "h0", x: 0.05, z: 0.05, w: 0.05, d: 0.04, style: "cottage" }],
+    fillers: [
+      { id: A1, lotKey: "lotA", x: 0.10, z: 0.00, w: 0.05, d: 0.05, h: 0.08 },
+      { id: A2, lotKey: "lotB", x: -0.10, z: 0.00, w: 0.05, d: 0.05, h: 0.06 },
+      { id: "old-shop", lotKey: "lotOld", x: 0.00, z: 0.12, w: 0.04, d: 0.04, h: 0.05 },
+    ],
+    cityTowers: [],
+    extraLots: [],
+  };
+  const nextL = {
+    houses: [{ i: 0, lotKey: "h0", x: 0.05, z: 0.05, w: 0.05, d: 0.04, style: "cottage" }],
+    fillers: [
+      { id: A3, lotKey: "lotA", x: 0.10, z: 0.00, w: 0.05, d: 0.05, h: 0.12, reason: "lots指定" }, // changed model + h
+      { id: A2, lotKey: "lotB", x: -0.12, z: 0.00, w: 0.05, d: 0.05, h: 0.06 }, // moved 20mm
+      { id: A4, lotKey: "lotNew", x: 0.00, z: -0.12, w: 0.05, d: 0.05, h: 0.09, reason: "锚点:core" }, // added
+    ],
+    cityTowers: [],
+    extraLots: [],
+  };
+  const diff = computeMapDiff(prevL, nextL);
+  assert.equal(diff.added.length, 1);
+  assert.equal(diff.added[0].key, "lot:lotNew");
+  assert.equal(diff.removed.length, 1);
+  assert.equal(diff.removed[0].key, "lot:lotOld");
+  assert.equal(diff.moved.length, 1);
+  assert.equal(diff.moved[0].key, "lot:lotB");
+  assert.equal(diff.moved[0].distMm, 20);
+  assert.equal(diff.changed.length, 1);
+  assert.equal(diff.changed[0].key, "lot:lotA");
+  assert.equal(diff.changed[0].fromModel, A1);
+  assert.equal(diff.changed[0].toModel, A3);
+  assert.match(diff.summary, /新增 1 座.*移除 1 座.*移动 1 座.*变更 1 座/);
+
+  const sameDiff = computeMapDiff(prevL, prevL);
+  assert.equal(sameDiff.summary, "布局无建筑变化");
+});
+
+test("15. House pools (replace.houses arrays & per-floor arrays) + custom door metadata passthrough", async () => {
+  // Unit checks for resolveHouseReplacement in both blueprint.js and islands.js
+  for (const fn of [resolveHouseReplacement, resolveHouseReplacementIslands]) {
+    assert.equal(fn([A1, A2], 1, 0), A1);
+    assert.equal(fn([A1, A2], 1, 1), A2);
+    assert.equal(fn([A1, A2], 1, 2), A1);
+    assert.equal(fn([A1, A2], 1, -3), A2);
+    const floorPools = { "1": [A1, A2], "2+": [A3, A4] };
+    assert.equal(fn(floorPools, 1, 0), A1);
+    assert.equal(fn(floorPools, 1, 1), A2);
+    assert.equal(fn(floorPools, 2, 0), A3);
+    assert.equal(fn(floorPools, 3, 1), A4);
+  }
+
+  const doorSpec1 = { pos: [0, 0, 18], w: 12, h: 24, color: "#5a3820", arch: true };
+  const doorSpec2 = { pos: [0, 0, 18], w: 11, h: 22, color: "#2d4059" };
+  const store = createAssetStore({
+    fetchImpl: fakeFetch({
+      [A1]: boxModel(36, 40, 36, "#d97b66"),
+      [A2]: boxModel(36, 44, 36, "#66a3d9"),
+      [A3]: boxModel(38, 68, 38, "#d9b966"),
+      [A4]: boxModel(38, 72, 38, "#7fd966"),
+    }),
+  });
+  const assets = [
+    { id: A1, name: "石库门A", type: "blocks", size: [36, 40, 36], triangles: 12, at: 1, url: `/assets/${A1}.json`, door: doorSpec1 },
+    { id: A2, name: "石库门B", type: "blocks", size: [36, 44, 36], triangles: 12, at: 1, url: `/assets/${A2}.json`, door: doorSpec2 },
+    { id: A3, name: "洋房A", type: "blocks", size: [38, 68, 38], triangles: 12, at: 1, url: `/assets/${A3}.json`, door: doorSpec1 },
+    { id: A4, name: "洋房B", type: "blocks", size: [38, 72, 38], triangles: 12, at: 1, url: `/assets/${A4}.json` },
+  ];
+
+  // Top-level array pool distributes deterministically across houses by h.i and passes door onto h.custom.door
+  const bpArr = { v: 2, replace: { houses: [A1, A2] } };
+  const islArr = makeIsland({ id: "ws:house-pool-arr", level: 4, size: 1.6, houses: 6, floors: [1, 1, 2, 2, 1, 2], bp: bpArr });
+  islandBlueprint(islArr, { assets, store });
+  await settle();
+  const bxArr = islandBlueprint(islArr, { assets, store });
+  const LArr = layoutIsland(islArr, { bp: bxArr.bp, extraLots: bxArr.extraLots });
+  assert.equal(LArr.houses.length, 6);
+  for (const h of LArr.houses) {
+    assert.equal(h.custom?.id, h.i % 2 === 0 ? A1 : A2);
+    assert.deepEqual(h.custom?.door, h.i % 2 === 0 ? doorSpec1 : doorSpec2);
+  }
+
+  // Per-floor map with array pools distributes within each floor band
+  const bpFloor = { v: 2, replace: { houses: { "1": [A1, A2], "2+": [A3, A4] } } };
+  const islFloor = makeIsland({ id: "ws:house-pool-fl", houseStyle: "cottage", biome: "meadow", level: 4, size: 1.6, houses: 4, floors: [1, 1, 2, 3], bp: bpFloor });
+  islandBlueprint(islFloor, { assets, store });
+  await settle();
+  const bxFloor = islandBlueprint(islFloor, { assets, store });
+  const LFloor = layoutIsland(islFloor, { bp: bxFloor.bp, extraLots: bxFloor.extraLots });
+  assert.equal(LFloor.houses[0].custom?.id, A1); // floor 1, i=0
+  assert.equal(LFloor.houses[1].custom?.id, A2); // floor 1, i=1
+  assert.equal(LFloor.houses[2].custom?.id, A3); // floor 2, i=2
+  assert.equal(LFloor.houses[3].custom?.id, A4); // floor 3, i=3
+  assert.deepEqual(LFloor.houses[2].custom?.door, doorSpec1);
+  assert.equal(LFloor.houses[3].custom?.door, undefined);
+
+  // Also works through templatePlanner.js (custom template + house pool + door)
+  const bpTpl = {
+    v: 2,
+    replace: { houses: [A1, A2] },
+    template: {
+      ground: "concrete",
+      skeleton: {
+        roads: [{ tier: "arterial", surface: "asphalt", pts: [[-0.8, 0], [0.8, 0]] }],
+        slots: [{ id: "res", template: "homes", x: 0, z: 0.42, w: 0.5, d: 0.3 }],
+      },
+      blocks: {
+        homes: {
+          items: [
+            { kind: "home", x: -45, z: 0, yaw: 0 },
+            { kind: "home", x: 45, z: 0, yaw: 0 },
+          ],
+        },
+      },
+    },
+  };
+  const islTpl = makeIsland({ id: "ws:house-pool-tpl", level: 4, size: 1.6, houses: 2, floors: [1, 1], bp: bpTpl });
+  const bxTpl = islandBlueprint(islTpl, { assets, store });
+  const LTpl = layoutIsland(islTpl, { bp: bxTpl.bp, extraLots: bxTpl.extraLots });
+  assert.equal(LTpl.templateMode, true);
+  assert.equal(LTpl.houses[0].custom?.id, A1);
+  assert.deepEqual(LTpl.houses[0].custom?.door, doorSpec1);
+  assert.equal(LTpl.houses[1].custom?.id, A2);
+  assert.deepEqual(LTpl.houses[1].custom?.door, doorSpec2);
+});
+
+test("16. blueprint.template.skeleton.surfaces emits layered rect/circle/poly surfacePatches", () => {
+  const bp = {
+    v: 2,
+    template: {
+      ground: "grass",
+      skeleton: {
+        plaza: { x: 0, z: 0, r: 0.14, surface: "flagstone" },
+        roads: [{ tier: "arterial", surface: "asphalt", pts: [[-0.85, 0], [0.85, 0]] }],
+        surfaces: [
+          { kind: "rect", x: 0.3, z: -0.3, w: 0.45, d: 0.35, yaw: 0.2, surface: "cobble", layer: 1 },
+          { kind: "circle", x: -0.32, z: -0.28, r: 0.2, surface: "brick", layer: 2 },
+          { kind: "poly", pts: [[-0.4, 0.25], [0.4, 0.25], [0.35, 0.65], [-0.35, 0.65]], surface: "flagstone", layer: 3 },
+        ],
+        slots: [{ id: "s0", template: "homes", x: 0, z: 0.45, w: 0.4, d: 0.28 }],
+      },
+      blocks: {
+        homes: {
+          items: [{ kind: "home", x: -30, z: 0, yaw: 0 }, { kind: "home", x: 30, z: 0, yaw: 0 }],
+        },
+      },
+    },
+  };
+  const isl = makeIsland({ id: "ws:tpl-surfaces", level: 4, size: 1.6, houses: 2, bp });
+  const bx = islandBlueprint(isl, { assets: [] });
+  const L = layoutIsland(isl, { bp: bx.bp, extraLots: bx.extraLots });
+  assert.equal(L.templateMode, true);
+  assert.ok(L.surfacePatches.some((p) => p.kind === "rect" && p.surface === "cobble" && p.layer === 1 && p.w > 0 && p.d > 0));
+  assert.ok(L.surfacePatches.some((p) => p.kind === "disc" && p.surface === "brick" && p.layer === 2 && p.r > 0));
+  assert.ok(L.surfacePatches.some((p) => p.kind === "poly" && p.surface === "flagstone" && p.layer === 3 && p.pts.length === 4));
+});
+
+test("17. Raised 120k AI triangle budget + repeat-instance weighting (50% for 2nd+) + 180k raw ceiling", () => {
+  assert.equal(MAX_AI_MODEL_TRIANGLES, 120_000);
+  assert.equal(MAX_AI_RAW_TRIANGLES, 180_000);
+  assert.equal(ISLAND_TRIANGLES, 240_000);
+
+  // Repeat-instance weighting: 5 copies of the same 25k model => raw 125k (<= 180k), weighted 25k + 4*12.5k = 75k (<= 120k) -> ALL kept!
+  const repeated = Array.from({ length: 5 }, (_, i) => ({
+    id: `bp${i}:${A1}`, modelId: A1, x: 0.02 + i * 0.04, z: 0, triangles: 25_000, isAi: true,
+  }));
+  const resRep = pruneAiModelBudget(repeated);
+  assert.equal(resRep.kept.length, 5);
+  assert.equal(resRep.dropped.length, 0);
+  assert.equal(resRep.totalTriangles, 75_000);
+  assert.equal(resRep.rawTriangles, 125_000);
+  assert.equal(resRep.originalTriangles, 125_000);
+  assert.deepEqual(resRep.warnings, []);
+
+  // Hard raw ceiling (180k): 5 copies of a 40k model => weighted = 40k + 4*20k = 120k (<= 120k), BUT raw = 200k (> 180k) -> drops farthest 1 copy!
+  const heavyRep = Array.from({ length: 5 }, (_, i) => ({
+    id: `inst:${i}`, modelId: A2, x: 0.02 + i * 0.05, z: 0, triangles: 40_000, isAi: true,
+  }));
+  const resRaw = pruneAiModelBudget(heavyRep);
+  assert.equal(resRaw.kept.length, 4);
+  assert.equal(resRaw.dropped.length, 1);
+  assert.equal(resRaw.dropped[0].id, "inst:4");
+  assert.equal(resRaw.rawTriangles, 160_000);
+  assert.equal(resRaw.totalTriangles, 100_000);
+  assert.equal(resRaw.warnings.length, 1);
+
+  // Explicit { limit: 60_000 } with distinct IDs counts every distinct model at 100% (backward compatible)
+  const distinct = [
+    { id: "center", x: 0.01, z: 0.01, triangles: 25_000, isAi: true },
+    { id: "mid", x: 0.08, z: 0.06, triangles: 25_000, isAi: true },
+    { id: "far", x: 0.25, z: 0.0, triangles: 20_000, isAi: true },
+    { id: "outer", x: 0.32, z: 0.1, triangles: 15_000, isAi: true },
+  ];
+  const resCustom = pruneAiModelBudget(distinct, { limit: 60_000 });
+  assert.deepEqual(resCustom.kept.map((x) => x.id), ["center", "mid"]);
+  assert.deepEqual(resCustom.dropped.map((x) => x.id), ["far", "outer"]);
+  assert.equal(resCustom.totalTriangles, 50_000);
+});
+
+test("18. Numeric bridges [0.34, 0.68] produce 2 distinct bridges oriented perpendicular across canal/river", () => {
+  // 18a. templatePlanner.js (blueprint.template.skeleton.canal.bridges = [0.34, 0.68])
+  const bpTpl = {
+    v: 2,
+    template: {
+      ground: "asphalt",
+      skeleton: {
+        canal: { pts: [[0, -0.85], [0, 0.85]], w: 0.14, bridges: [0.34, 0.68] },
+        roads: [{ tier: "arterial", surface: "asphalt", pts: [[-0.85, 0], [0.85, 0]] }],
+        slots: [{ id: "s0", template: "homes", x: -0.42, z: 0.3, w: 0.35, d: 0.25 }],
+      },
+      blocks: {
+        homes: { items: [{ kind: "home", x: 0, z: 0, yaw: 0 }] },
+      },
+    },
+  };
+  const islTpl = makeIsland({ id: "ws:num-bridges-tpl", level: 4, size: 1.6, houses: 1, bp: bpTpl });
+  const LTpl = layoutIsland(islTpl, { bp: islandBlueprint(islTpl, { assets: [] }).bp });
+  assert.equal(LTpl.customWater.length, 1);
+  const wTpl = LTpl.customWater[0];
+  assert.equal(wTpl.bridges.length, 2, "2 numeric bridges created in templatePlanner");
+  const distTpl = Math.hypot(wTpl.bridges[0].x - wTpl.bridges[1].x, wTpl.bridges[0].z - wTpl.bridges[1].z);
+  assert.ok(distTpl > 0.08, `bridges must be distinct along canal, got dist=${distTpl}`);
+  const [p0, p1] = wTpl.pts;
+  const clen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+  const tx = (p1[0] - p0[0]) / clen, tz = (p1[1] - p0[1]) / clen;
+  for (const br of wTpl.bridges) {
+    // Local +X bridge span is (cos(yaw), -sin(yaw)) -> must be perpendicular to canal tangent (tx, tz)
+    const dotSpan = Math.abs(Math.cos(br.yaw) * tx - Math.sin(br.yaw) * tz);
+    assert.ok(dotSpan < 1e-5, `template bridge span must cross canal perpendicularly, dot=${dotSpan}`);
+  }
+
+  // 18b. islands.js (blueprint.terrain.water[0].bridges = [0.34, 0.68])
+  const bpTer = {
+    v: 2,
+    terrain: {
+      water: [{ kind: "river", pts: [[-0.85, 0.1], [0.85, 0.1]], w: 0.12, bridges: [0.34, 0.68] }],
+    },
+  };
+  const islTer = makeIsland({ id: "ws:num-bridges-ter", houseStyle: "cottage", biome: "meadow", level: 4, size: 1.6, houses: 2, bp: bpTer });
+  const LTer = layoutIsland(islTer, { bp: islandBlueprint(islTer, { assets: [] }).bp });
+  assert.equal(LTer.customWater.length, 1);
+  const wTer = LTer.customWater[0];
+  assert.equal(wTer.bridges.length, 2, "2 numeric bridges created in islands.js terrain");
+  const distTer = Math.hypot(wTer.bridges[0].x - wTer.bridges[1].x, wTer.bridges[0].z - wTer.bridges[1].z);
+  assert.ok(distTer > 0.08, `terrain bridges must be distinct along river, got dist=${distTer}`);
+  const [tp0, tp1] = wTer.pts;
+  const tlen = Math.hypot(tp1[0] - tp0[0], tp1[1] - tp0[1]);
+  const ttx = (tp1[0] - tp0[0]) / tlen, ttz = (tp1[1] - tp0[1]) / tlen;
+  for (const br of wTer.bridges) {
+    const dotSpan = Math.abs(Math.cos(br.yaw) * ttx - Math.sin(br.yaw) * ttz);
+    assert.ok(dotSpan < 1e-5, `terrain bridge span must cross river perpendicularly, dot=${dotSpan}`);
+  }
+});
+
 

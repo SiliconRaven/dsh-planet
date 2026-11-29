@@ -91,8 +91,8 @@ test("host and shared recipe constants match exactly and stay aligned with plann
   assert.equal(BP_BUILTIN_VIGNETTES.length, 12);
   assert.deepEqual([...BP_INFRA], [...RECIPE_INFRA_KINDS]);
   assert.deepEqual([...BP_WORKS], [...RECIPE_WORK_KINDS]);
-  assert.equal(MAX_AI_MODEL_TRIANGLES, 60_000);
-  assert.equal(SHARED_MAX_TRIS, 60_000);
+  assert.equal(MAX_AI_MODEL_TRIANGLES, 120_000);
+  assert.equal(SHARED_MAX_TRIS, 120_000);
 });
 
 test("host validation accepts full v2 recipe blueprints and rejects invalid recipe inputs with clear Chinese errors", () => {
@@ -417,12 +417,12 @@ test("AI tools advertise total-planner recipe workflow and planet_island_map lis
   assert.match(map, /@ plaza\.center\s+model=haloSpire/);
 });
 
-test("AI model 60k triangle budget prunes farthest instances first and switches to placeholder boxes in overview LOD", () => {
+test("AI model 120k triangle budget prunes farthest instances first and switches to placeholder boxes in overview LOD", () => {
   const instances = [
-    { id: "center", x: 0.01, z: 0.01, triangles: 25_000, isAi: true },
-    { id: "mid", x: 0.08, z: 0.06, triangles: 25_000, isAi: true },
-    { id: "far", x: 0.25, z: 0.0, triangles: 20_000, isAi: true },
-    { id: "outer", x: 0.32, z: 0.1, triangles: 15_000, isAi: true },
+    { id: "center", x: 0.01, z: 0.01, triangles: 50_000, isAi: true },
+    { id: "mid", x: 0.08, z: 0.06, triangles: 50_000, isAi: true },
+    { id: "far", x: 0.25, z: 0.0, triangles: 40_000, isAi: true },
+    { id: "outer", x: 0.32, z: 0.1, triangles: 30_000, isAi: true },
     { id: "builtin-house", x: 0.5, z: 0.5, triangles: 50_000, isAi: false },
   ];
 
@@ -430,16 +430,16 @@ test("AI model 60k triangle budget prunes farthest instances first and switches 
   const ok = pruneAiModelBudget(instances.slice(0, 2));
   assert.equal(ok.kept.length, 2);
   assert.equal(ok.dropped.length, 0);
-  assert.equal(ok.totalTriangles, 50_000);
+  assert.equal(ok.totalTriangles, 100_000);
   assert.deepEqual(ok.warnings, []);
 
-  // Over 60k -> drop outer (d=0.335) and far (d=0.25), keep center + mid (50k <= 60k) + non-AI untouched
+  // Over 120k -> drop outer (d=0.335) and far (d=0.25), keep center + mid (100k <= 120k) + non-AI untouched
   const pruned = pruneAiModelBudget(instances);
   assert.deepEqual(pruned.kept.map((x) => x.id), ["center", "mid", "builtin-house"]);
   assert.deepEqual(pruned.dropped.map((x) => x.id), ["far", "outer"]);
-  assert.equal(pruned.totalTriangles, 50_000);
-  assert.equal(pruned.originalTriangles, 85_000);
-  assert.match(pruned.warnings[0], /60000/);
+  assert.equal(pruned.totalTriangles, 100_000);
+  assert.equal(pruned.originalTriangles, 170_000);
+  assert.match(pruned.warnings[0], /120000/);
   assert.match(pruned.warnings[0], /2 个实例/);
 
   // Host & shared copies produce identical results
@@ -892,16 +892,16 @@ test("Stage 2 planner places semantic anchors (landmark shorthand, face, count, 
   }
 });
 
-test("Stage 2 enforces 60k AI model triangle budget (dropping farthest first) and uses placeholder boxes in overview LOD", async () => {
+test("Stage 2 enforces 120k AI model triangle budget (dropping farthest first) and uses placeholder boxes in overview LOD", async () => {
   // Build a multi-part custom block asset whose real geometry is ~2000 tris, then override its reported
-  // triangle count to 18,000 so placing 5 instances totals 90,000 > 60,000.
+  // triangle count to 50,000 so placing 5 instances totals 250k raw (150k repeat-weighted > 120,000).
   const heavyBlocks = {
     parts: Array.from({ length: 25 }, (_, i) => ({
       shape: "sphere", size: [12, 12, 12], pos: [(i % 5) * 8 - 16, 10 + Math.floor(i / 5) * 12, 0], color: "#ff4fd8",
     })),
   };
   const store = createAssetStore({ fetchImpl: makeFakeFetch({ [A1]: heavyBlocks }) });
-  const assets = [{ id: A1, name: "重型赛博塔", type: "blocks", size: [44, 70, 14], triangles: 18_000, at: 1, url: `/assets/${A1}.json` }];
+  const assets = [{ id: A1, name: "重型赛博塔", type: "blocks", size: [44, 70, 14], triangles: 50_000, at: 1, url: `/assets/${A1}.json` }];
   const bp = {
     v: 2,
     plan: { kind: "ringGrid" },
@@ -914,15 +914,15 @@ test("Stage 2 enforces 60k AI model triangle budget (dropping farthest first) an
   const isl = makeRecipeIsland(6, { bp });
   islandBlueprint(isl, { assets, store });
   await settle();
-  store.peek(A1).result = { ...store.peek(A1).result, triangles: 18_000 };
+  store.peek(A1).result = { ...store.peek(A1).result, triangles: 50_000 };
 
   const bx = islandBlueprint(isl, { assets, store });
   const L = layoutIsland(isl, { bp: bx.bp, extraLots: bx.extraLots });
   assert.equal(L.aiBudget.limit, MAX_AI_MODEL_TRIANGLES);
-  assert.ok(L.aiBudget.originalTriangles > MAX_AI_MODEL_TRIANGLES, `expected >60k original: ${L.aiBudget.originalTriangles}`);
-  assert.ok(L.aiBudget.totalTriangles <= MAX_AI_MODEL_TRIANGLES, `expected <=60k kept: ${L.aiBudget.totalTriangles}`);
+  assert.ok(L.aiBudget.originalTriangles > MAX_AI_MODEL_TRIANGLES, `expected >120k original: ${L.aiBudget.originalTriangles}`);
+  assert.ok(L.aiBudget.totalTriangles <= MAX_AI_MODEL_TRIANGLES, `expected <=120k kept: ${L.aiBudget.totalTriangles}`);
   assert.ok(L.aiBudget.droppedCount >= 2, `dropped farthest instances: ${L.aiBudget.droppedCount}`);
-  assert.ok(L.warnings.some((w) => /60000/.test(w)), `budget warning emitted: ${L.warnings.join("; ")}`);
+  assert.ok(L.warnings.some((w) => /120000/.test(w)), `budget warning emitted: ${L.warnings.join("; ")}`);
 
   // Center anchor (distance 0) must be kept while farthest coast.tip anchors are dropped first!
   assert.ok(L.fillers.some((f) => f.anchorAt === "plaza.center"), "center anchor kept");

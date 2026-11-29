@@ -6,14 +6,16 @@ import { atomicWriteJson, isValidSessionId } from "./host-summary-store.js";
 import { assetReferences, usesAsset } from "./host-asset-usage.js";
 import {
   BP_ANCHOR_ATS, BP_BUILTIN_VIGNETTES, BP_FACES, BP_INFRA, BP_PLAN_KINDS,
-  BP_SKYLINE_CURVES, BP_WORKS, BP_ZONES, MAX_AI_MODEL_TRIANGLES, VIGNETTE_OFFSET_MM,
-  pruneAiModelBudget,
+  BP_SKYLINE_CURVES, BP_WORKS, BP_ZONES, LAMP_STYLES, MAX_AI_MODEL_TRIANGLES,
+  MAX_AI_RAW_TRIANGLES, QUALITY_PROFILES, ROAD_MARKINGS, STYLE_GROUNDS, VIGNETTE_OFFSET_MM,
+  hasRecipeFields, pruneAiModelBudget,
 } from "./host-recipe.js";
 
 export {
   BP_ANCHOR_ATS, BP_BUILTIN_VIGNETTES, BP_FACES, BP_INFRA, BP_PLAN_KINDS,
-  BP_SKYLINE_CURVES, BP_WORKS, BP_ZONES, MAX_AI_MODEL_TRIANGLES, VIGNETTE_OFFSET_MM,
-  pruneAiModelBudget,
+  BP_SKYLINE_CURVES, BP_WORKS, BP_ZONES, LAMP_STYLES, MAX_AI_MODEL_TRIANGLES,
+  MAX_AI_RAW_TRIANGLES, QUALITY_PROFILES, ROAD_MARKINGS, STYLE_GROUNDS, VIGNETTE_OFFSET_MM,
+  hasRecipeFields, pruneAiModelBudget,
 };
 
 const BP_PLAZA_SIZES = ["small", "normal", "big"];
@@ -28,8 +30,18 @@ const BP_FACES_SET = new Set(BP_FACES);
 const BP_SKYLINE_CURVES_SET = new Set(BP_SKYLINE_CURVES);
 const BP_INFRA_SET = new Set(BP_INFRA);
 const BP_WORKS_SET = new Set(BP_WORKS);
+const STYLE_GROUNDS_SET = new Set(STYLE_GROUNDS);
+const ROAD_MARKINGS_SET = new Set(ROAD_MARKINGS);
+const LAMP_STYLES_SET = new Set(LAMP_STYLES);
+const QUALITY_PROFILES_SET = new Set(QUALITY_PROFILES);
+const TERRAIN_ROAD_TIERS = new Set(["main", "secondary", "side", "street", "arterial", "lane", "alley", "ring", "path"]);
+const TERRAIN_WATER_KINDS = new Set(["canal", "river", "stream", "pond", "moat"]);
+const TEMPLATE_ITEM_KINDS = new Set(["home", "model", "tree", "prop"]);
+const TEMPLATE_SURFACE_KINDS = new Set(["rect", "circle", "poly"]);
+const ZONE_GROUND_KEYS = new Set([...BP_ZONES, "all", "plaza", "default"]);
 const BP_STAGE_KEYS = new Set(["1", "2", "3", "4", "5", "6"]);
 const BP_MODEL_ID = /^[a-z0-9][a-z0-9_-]*$/i;
+const BP_PLOT_KEY = /^[a-z0-9][a-z0-9._:@/-]*$/i;
 const BP_CONTROLS = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 
 function bpResult(normalized, errors, warnings) {
@@ -354,13 +366,40 @@ function normalizeBlueprint(key, blueprint, catalog, assetIds, { stored = false,
   } else if (fields.v !== 1 && fields.v !== 2) errors.push("blueprint.v must be 1 or 2");
   const bound = (min, max, integer = false) => (value, path) => bpBounded(value, path, errors, warnings, min, max, integer);
   const known = (allowed, kind) => (value, path) => bpKnown(value, path, errors, warnings, allowed, kind);
-  const style = Object.hasOwn(fields, "style") ? bpFields(fields.style, "blueprint.style", errors, {
+  const styleEnum = (value, path, allowed, labelName) => {
+    const id = typeof value === "string" ? value.trim() : "";
+    if (!id || !allowed.has(id)) {
+      errors.push(`${path} 不是合法的${labelName}：${JSON.stringify(value)}（可选：${[...allowed].join("、")}）`);
+      return undefined;
+    }
+    return id;
+  };
+  const styleReaders = {
     houseStyle: known(catalog && new Set(catalog.styles)),
     biome: known(catalog && new Set(catalog.biomes)),
     terrain: known(catalog && new Set(catalog.terrains)),
     palette: bound(0, 7, true),
     extras: (v, at) => bpIdList(v, at, errors, warnings, catalog && new Set(catalog.extras), 6),
-  }) : undefined;
+  };
+  if (fields.v === 2) {
+    styleReaders.ground = (v, at) => styleEnum(v, at, STYLE_GROUNDS_SET, "地面材质");
+    styleReaders.roadMarkings = (v, at) => styleEnum(v, at, ROAD_MARKINGS_SET, "道路标线样式");
+    styleReaders.lampStyle = (v, at) => styleEnum(v, at, LAMP_STYLES_SET, "路灯样式");
+    styleReaders.leisureStyle = (v, at) => {
+      const id = typeof v === "string" ? v.trim() : "";
+      if (!id || id.search(BP_CONTROLS) !== -1 || ["__proto__", "constructor", "prototype"].includes(id) || !BP_MODEL_ID.test(id)) {
+        errors.push(`${at} 必须是 "auto"、"none" 或合法的风格 ID`);
+        return undefined;
+      }
+      if (id === "auto" || id === "none" || stored) return id;
+      if (catalog && !catalog.styles.includes(id)) {
+        errors.push(`${at} 不是合法的休闲设施风格：${JSON.stringify(id)}（可选：auto、none、${catalog.styles.join("、")}）`);
+        return undefined;
+      }
+      return id;
+    };
+  }
+  const style = Object.hasOwn(fields, "style") ? bpFields(fields.style, "blueprint.style", errors, styleReaders) : undefined;
   const currentLook = typeof island?.style === "string" ? island.style : island?.style?.houseStyle;
   const look = style?.houseStyle ?? previousLook ?? currentLook;
   const fillers = bpPool(catalog?.fillers, look);
@@ -604,9 +643,35 @@ function normalizeBlueprint(key, blueprint, catalog, assetIds, { stored = false,
       return placement;
     });
     const HOUSE_FLOOR_KEY = /^([1-9]\+?|default)$/;
+    const strictHouseAsset = (val, p) => {
+      const id = typeof val === "string" ? val.trim() : "";
+      if (!id || id.search(BP_CONTROLS) !== -1 || ["__proto__", "constructor", "prototype"].includes(id) || !BP_MODEL_ID.test(id)) {
+        errors.push(`${p} 必须是合法的资产 ID`);
+        return undefined;
+      }
+      if (!stored && assetIds && !assetIds.has(id)) {
+        errors.push(`${p}：找不到资产 ${JSON.stringify(id)}`);
+        return undefined;
+      }
+      return id;
+    };
+    const houseAssetOrPool = (val, p) => {
+      if (typeof val === "string") return strictHouseAsset(val, p);
+      if (Array.isArray(val)) {
+        const list = bpList(val, p, errors, strictHouseAsset, 8);
+        if (list && list.length === 0) {
+          errors.push(`${p} 至少需要包含 1 个资产 ID（1–8 个）`);
+          return undefined;
+        }
+        return list;
+      }
+      errors.push(`${p} 必须是资产 ID 字符串，或 1–8 个资产 ID 组成的数组`);
+      return undefined;
+    };
     const housesReplace = (raw, at) => {
       if (typeof raw === "string") return asset(raw, at);
-      if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+      if (Array.isArray(raw)) return houseAssetOrPool(raw, at);
+      if (raw !== null && typeof raw === "object") {
         const mapFields = bpRecord(raw, at, errors);
         if (!mapFields) return undefined;
         const entries = Object.entries(mapFields);
@@ -620,20 +685,12 @@ function normalizeBlueprint(key, blueprint, catalog, assetIds, { stored = false,
             errors.push(`${at}.${floorKey} 不是合法的楼层键（仅支持 "1"–"9"、"1+"–"9+" 或 "default"）`);
             continue;
           }
-          const id = typeof val === "string" ? val.trim() : "";
-          if (!id || id.search(BP_CONTROLS) !== -1 || ["__proto__", "constructor", "prototype"].includes(id) || !BP_MODEL_ID.test(id)) {
-            errors.push(`${at}.${floorKey} 必须是合法的资产 ID`);
-            continue;
-          }
-          if (!stored && assetIds && !assetIds.has(id)) {
-            errors.push(`${at}.${floorKey}：找不到资产 ${JSON.stringify(id)}`);
-            continue;
-          }
-          mapping[floorKey] = id;
+          const resolved = houseAssetOrPool(val, `${at}.${floorKey}`);
+          if (resolved !== undefined) mapping[floorKey] = resolved;
         }
         return mapping;
       }
-      errors.push(`${at} 必须是资产 ID 字符串，或楼层映射对象（如 { "1": "...", "2": "...", "3+": "..." }）`);
+      errors.push(`${at} 必须是资产 ID 字符串、1–8 个资产 ID 数组，或楼层映射对象（如 { "1": "...", "2": ["a","b"], "3+": "..." }）`);
       return undefined;
     };
     readers.replace = (value, path) => bpFields(value, path, errors, {
@@ -669,16 +726,250 @@ function normalizeBlueprint(key, blueprint, catalog, assetIds, { stored = false,
         return replacements;
       },
     });
-    readers.remove = (value, path) => {
-      const list = bpList(value, path, errors, (raw, at) => {
-        const key = bpId(raw, at, errors);
-        if (key === undefined) return undefined;
-        if (key.length > 128 || !/^[a-z0-9][a-z0-9._:@/-]*$/i.test(key)) {
-          errors.push(`${at} must be a valid plot key`);
-          return undefined;
+    const plotKeyRef = (raw, at) => {
+      const key = bpId(raw, at, errors);
+      if (key === undefined) return undefined;
+      if (key.length > 128 || !BP_PLOT_KEY.test(key)) {
+        errors.push(`${at} must be a valid plot key`);
+        return undefined;
+      }
+      return key;
+    };
+    const unitCoord = (v, p) => strictRange(v, p, -1, 1);
+    const unitPoint = (v, p) => {
+      if (!Array.isArray(v) || Object.getPrototypeOf(v) !== Array.prototype || Reflect.ownKeys(v).length !== v.length + 1 || v.length !== 2) {
+        errors.push(`${p} 必须是长度为 2 的归一化坐标 [x, z]（范围 -1 到 1）`);
+        return undefined;
+      }
+      const x = unitCoord(v[0], `${p}[0]`);
+      const z = unitCoord(v[1], `${p}[1]`);
+      if (x === undefined || z === undefined) return undefined;
+      return [x, z];
+    };
+    const polyline = (v, p, maxPts = 32) => {
+      const pts = bpList(v, p, errors, unitPoint, maxPts);
+      if (pts && pts.length < 2) {
+        errors.push(`${p} 至少需要包含 2 个坐标点`);
+        return undefined;
+      }
+      return pts;
+    };
+    const roadReader = (raw, at) => bpFields(raw, at, errors, {
+      tier: (v, p) => {
+        if (Number.isInteger(v) && v >= 1 && v <= 3) return v;
+        return strictEnum(v, p, TERRAIN_ROAD_TIERS, "道路等级");
+      },
+      w: (v, p) => strictRange(v, p, 0.001, 200),
+      pts: (v, p) => polyline(v, p),
+    }, ["pts"]);
+    const bridgeReader = (raw, at) => {
+      if (typeof raw === "number") return strictRange(raw, at, 0, 1);
+      if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+        return bpFields(raw, at, errors, {
+          t: (v, p) => strictRange(v, p, 0, 1),
+          x: unitCoord,
+          z: unitCoord,
+          w: (v, p) => strictRange(v, p, 0.001, 200),
+          len: (v, p) => strictRange(v, p, 0.001, 200),
+          yaw: number,
+        });
+      }
+      errors.push(`${at} 必须是 0–1 的位置比例 t 或桥梁配置对象`);
+      return undefined;
+    };
+    const waterReader = (raw, at) => bpFields(raw, at, errors, {
+      kind: (v, p) => strictEnum(v, p, TERRAIN_WATER_KINDS, "水系类型"),
+      pts: (v, p) => polyline(v, p),
+      w: (v, p) => strictRange(v, p, 0.001, 300),
+      bridges: (v, p) => bpList(v, p, errors, bridgeReader, 8),
+    }, ["pts"]);
+    const plazaReader = (raw, at) => bpFields(raw, at, errors, {
+      x: unitCoord,
+      z: unitCoord,
+      r: (v, p) => strictRange(v, p, 0.01, 200),
+    });
+
+    const surfacePatchReader = (raw, at) => {
+      const parsed = bpFields(raw, at, errors, {
+        kind: (v, p) => strictEnum(v, p, TEMPLATE_SURFACE_KINDS, "地面补丁形状"),
+        surface: (v, p) => strictEnum(v, p, STYLE_GROUNDS_SET, "地面材质"),
+        layer: (v, p) => strictRange(v, p, 1, 4, true),
+        x: unitCoord,
+        z: unitCoord,
+        w: (v, p) => strictRange(v, p, 0.01, 500),
+        d: (v, p) => strictRange(v, p, 0.01, 500),
+        r: (v, p) => strictRange(v, p, 0.01, 500),
+        yaw: number,
+        pts: (v, p) => bpList(v, p, errors, unitPoint, 32),
+      }, ["kind", "surface"]);
+      if (!parsed) return undefined;
+      if (parsed.kind === "poly" && (!Array.isArray(parsed.pts) || parsed.pts.length < 3)) {
+        errors.push(`${at}.pts：kind 为 "poly" 时至少需要 3 个顶点`);
+        return undefined;
+      }
+      if (parsed.kind === "circle" && parsed.r === undefined) {
+        errors.push(`${at}.r：kind 为 "circle" 时必须填写半径 r`);
+        return undefined;
+      }
+      if (parsed.kind === "rect" && (parsed.w === undefined || parsed.d === undefined)) {
+        errors.push(`${at}：kind 为 "rect" 时必须填写 w 和 d`);
+        return undefined;
+      }
+      return parsed;
+    };
+
+    readers.template = (value, path) => {
+      const tpl = bpFields(value, path, errors, {
+        ground: (v, p) => strictEnum(v, p, STYLE_GROUNDS_SET, "地面材质"),
+        skeleton: (v, p) => bpFields(v, p, errors, {
+          plaza: plazaReader,
+          roads: (r, rp) => bpList(r, rp, errors, roadReader, 24),
+          canal: (c, cp) => Array.isArray(c) ? bpList(c, cp, errors, waterReader, 4) : waterReader(c, cp),
+          surfaces: (sf, sfp) => bpList(sf, sfp, errors, surfacePatchReader, 32),
+          slots: (s, sp) => {
+            const list = bpList(s, sp, errors, (slot, sat) => bpFields(slot, sat, errors, {
+              id: (idVal, idPath) => {
+                const id = typeof idVal === "string" ? idVal.trim() : "";
+                if (!id || id.length > 64 || id.search(BP_CONTROLS) !== -1 || ["__proto__", "constructor", "prototype"].includes(id) || !BP_PLOT_KEY.test(id)) {
+                  errors.push(`${idPath} 必须是合法的槽位 ID（1–64 字符）`);
+                  return undefined;
+                }
+                return id;
+              },
+              zone: (z, zp) => strictEnum(z, zp, BP_ZONES_SET, "分区"),
+              x: unitCoord,
+              z: unitCoord,
+              w: (w, wp) => strictRange(w, wp, 0.01, 500),
+              d: (d, dp) => strictRange(d, dp, 0.01, 500),
+              yaw: number,
+              template: (t, tp) => {
+                const name = typeof t === "string" ? t.trim() : "";
+                if (!name || name.length > 64 || name.search(BP_CONTROLS) !== -1 || ["__proto__", "constructor", "prototype"].includes(name)) {
+                  errors.push(`${tp} 必须是合法的街区模板名称`);
+                  return undefined;
+                }
+                return name;
+              },
+              role: (r, rp) => {
+                const text = bpText(r, rp, errors);
+                return text === undefined ? undefined : Array.from(text).slice(0, 40).join("");
+              },
+              minLevel: recipeMinLevel,
+            }, ["x", "z", "w", "d", "template"]), 64);
+            if (list && list.length === 0) {
+              errors.push(`${sp} 至少需要包含 1 个槽位（1–64）`);
+              return undefined;
+            }
+            return list;
+          },
+        }, ["slots"]),
+        blocks: (v, p) => {
+          const rawBlocks = bpRecord(v, p, errors);
+          if (!rawBlocks) return undefined;
+          const entries = Object.entries(rawBlocks);
+          if (entries.length < 1 || entries.length > 32) {
+            errors.push(`${p} 需要包含 1 到 32 个街区模板`);
+            return undefined;
+          }
+          const blocks = {};
+          for (const [blockName, spec] of entries) {
+            if (!blockName.trim() || blockName.length > 64 || blockName.search(BP_CONTROLS) !== -1 || ["__proto__", "constructor", "prototype"].includes(blockName)) {
+              errors.push(`${p}.${blockName} 不是合法的街区模板名`);
+              continue;
+            }
+            const parsed = bpFields(spec, `${p}.${blockName}`, errors, {
+              w: (w, wp) => strictRange(w, wp, 0.01, 500),
+              d: (d, dp) => strictRange(d, dp, 0.01, 500),
+              ground: (g, gp) => strictEnum(g, gp, STYLE_GROUNDS_SET, "地面材质"),
+              items: (itemsVal, ip) => bpList(itemsVal, ip, errors, (item, iat) => {
+                const parsedItem = bpFields(item, iat, errors, {
+                  kind: (k, kp) => strictEnum(k, kp, TEMPLATE_ITEM_KINDS, "模板元素类型"),
+                  model: modelRef,
+                  x: (n, np) => strictRange(n, np, -1, 1),
+                  z: (n, np) => strictRange(n, np, -1, 1),
+                  dx: (n, np) => strictRange(n, np, -500, 500),
+                  dz: (n, np) => strictRange(n, np, -500, 500),
+                  w: (n, np) => strictRange(n, np, 0.01, 500),
+                  d: (n, np) => strictRange(n, np, 0.01, 500),
+                  yaw: number,
+                  scale: (n, np) => strictRange(n, np, 0.1, 10),
+                  minLevel: recipeMinLevel,
+                  prop: (s, sp) => bpId(s, sp, errors),
+                  type: (s, sp) => bpId(s, sp, errors),
+                  id: (s, sp) => bpId(s, sp, errors),
+                }, ["kind"]);
+                if (parsedItem?.kind === "model" && !parsedItem.model) {
+                  errors.push(`${iat}.model：kind 为 "model" 时必须填写 model`);
+                  return undefined;
+                }
+                return parsedItem;
+              }, 32),
+            }, ["items"]);
+            if (parsed !== undefined) blocks[blockName] = parsed;
+          }
+          return blocks;
+        },
+      }, ["skeleton", "blocks"]);
+      if (tpl?.skeleton?.slots && tpl?.blocks) {
+        for (const [idx, slot] of tpl.skeleton.slots.entries()) {
+          if (slot?.template && !Object.hasOwn(tpl.blocks, slot.template)) {
+            errors.push(`${path}.skeleton.slots[${idx}].template 引用了未定义的街区模板 ${JSON.stringify(slot.template)}`);
+          }
         }
-        return key;
-      }, 200);
+      }
+      return tpl;
+    };
+
+    readers.lots = (value, path) => {
+      const rawLots = bpRecord(value, path, errors);
+      if (!rawLots) return undefined;
+      const entries = Object.entries(rawLots);
+      if (entries.length > 64) {
+        errors.push(`${path} 最多只能配置 64 个地块`);
+        return undefined;
+      }
+      const lots = {};
+      for (const [lotKey, spec] of entries) {
+        const key = plotKeyRef(lotKey, `${path}.${lotKey}`);
+        if (key === undefined) continue;
+        const parsed = bpFields(spec, `${path}.${lotKey}`, errors, {
+          model: modelRef,
+          mergeWith: (v, p) => bpList(v, p, errors, plotKeyRef, 4),
+          setback: (v, p) => strictRange(v, p, 0, 40),
+          gap: (v, p) => strictRange(v, p, 0, 30),
+          scale: (v, p) => strictRange(v, p, 0.3, 2.0),
+          yaw: number,
+          minLevel: recipeMinLevel,
+        });
+        if (parsed !== undefined) lots[key] = parsed;
+      }
+      return lots;
+    };
+
+    readers.terrain = (value, path) => bpFields(value, path, errors, {
+      roads: (v, p) => bpList(v, p, errors, roadReader, 16),
+      water: (v, p) => bpList(v, p, errors, waterReader, 8),
+      plaza: plazaReader,
+      zoneGround: (v, p) => {
+        const rawMap = bpRecord(v, p, errors);
+        if (!rawMap) return undefined;
+        const zoneGround = {};
+        for (const [zk, g] of Object.entries(rawMap)) {
+          if (!ZONE_GROUND_KEYS.has(zk)) {
+            errors.push(`${p}.${zk} 不是合法的地面分区键（可选：${[...ZONE_GROUND_KEYS].join("、")}）`);
+            continue;
+          }
+          const ground = strictEnum(g, `${p}.${zk}`, STYLE_GROUNDS_SET, "地面材质");
+          if (ground !== undefined) zoneGround[zk] = ground;
+        }
+        return zoneGround;
+      },
+    });
+
+    readers.qualityProfile = (value, path) => strictEnum(value, path, QUALITY_PROFILES_SET, "质检档位");
+
+    readers.remove = (value, path) => {
+      const list = bpList(value, path, errors, plotKeyRef, 200);
       return list ? [...new Set(list)] : undefined;
     };
   }
@@ -969,6 +1260,10 @@ export function createBlueprintHost(storeDir, { assetIds = () => new Set(), bloc
     delete base.anchors;
     delete base.stages;
     delete base.vignettes;
+    delete base.template;
+    delete base.lots;
+    delete base.terrain;
+    delete base.qualityProfile;
     const normalized = { ...base, ...applied, note: `套用预设：${preset.name}` };
     const sizeError = blueprintSizeError(normalized);
     return sizeError ? blueprintFailure(sizeError) : agentAssetError(normalized, by) ?? { ...checked, warnings, normalized };
@@ -1107,6 +1402,10 @@ const BLUEPRINT_TOOL_KNOBS = {
   "style.terrain": "地形，选目录 terrains 里的 ID。",
   "style.palette": "配色编号，取 0 到 7 的整数。",
   "style.extras": "主题装饰，最多选目录 extras 里的 6 个 ID。",
+  "style.ground": "v2 解耦地面材质：auto、grass、asphalt、concrete、cobble、flagstone、brick、dirt、gravel、cinder。",
+  "style.roadMarkings": "v2 解耦道路标线：auto、none、dashed、neon、cobble、brick（选 dashed 可在沥青路上画现代虚线而无霓虹条）。",
+  "style.lampStyle": "v2 解耦路灯样式：auto、none、modern 或任意内置风格名。",
+  "style.leisureStyle": "v2 解耦休闲设施风格：auto、none（隐藏）或任意风格 ID。",
   "plan.kind": "规划方式，选 grid（方格）、ringGrid（环路方格）、axis（中轴）、square（广场）、harbor（港口）或 organic（自然）。",
   "plan.turn": "主轴转角，单位为度，范围 -180 到 180。",
   "plan.density": "自带建筑密度，范围 0 到 1。",
@@ -1128,16 +1427,20 @@ const BLUEPRINT_TOOL_KNOBS = {
   growth: "岛屿升级时的成长规则，可选 style（默认，跟着风格长）、preset（只长这套蓝图/预设里已有的自带建筑、休闲设施和解锁物，不冒出其他种类）或 homes（除了住宅按对话数增加，不再自动新增自带建筑、休闲设施和升级解锁物，保留显式锚点、摆放与地标）。",
   note: "蓝图备注，最多 200 个字符。",
   placements: "v2 旧版绝对坐标摆放列表（不推荐新方案手算坐标，建议改用 anchors）。每项填 asset（资产 ID）或 builtin（自带建筑 ID），以及岛内局部坐标 x、z、弧度 yaw、正数 scale，可选高度 y 和出现等级 minLevel（1 到 6 的整数）。坐标用星球单位，0.001 等于 1 模型毫米。离岛心的水平距离上限为岛名义半径的 1.5 倍，scale 限制在 0.1 到 10。",
-  "replace.houses": "v2 使用自制资产替换岛上风格自带的房屋：可填单个资产 ID 字符串（全部住宅共用），或按层数映射的对象（键支持 \"1\"–\"9\"、\"1+\"–\"9+\"、\"default\"，如 { \"2\": idA, \"3+\": idB }；省略 \"1\" 和 \"default\" 时 1 级营地保留自带帐篷）。",
+  "replace.houses": "v2 使用自制资产替换岛上风格自带的房屋：可填单个资产 ID 字符串、1–8 个资产 ID 数组池（多栋住宅自动轮换），或按层数映射的对象（键支持 \"1\"–\"9\"、\"1+\"–\"9+\"、\"default\"，每项值可为单个 ID 或 1–8 个 ID 数组；省略 \"1\" 和 \"default\" 时 1 级营地保留自带帐篷）。",
   "replace.fillers": "v2 自带建筑 ID 到自定义资产 ID 的替换表。",
   "replace.infra": "v2 升级设施种类（windmill/clockTower/tallTower/lighthouse/crane/fountain/well/garden/lamp/pen/campfire/stall）到模型或资产 ID 的替换表。",
   "replace.works": "v2 专长建筑种类（yard/engine/library/observatory/radioHut/guild）到模型或资产 ID 的替换表。",
+  template: "v2 数据驱动自定义街区模板：{ ground?, skeleton: { plaza?, roads?(<=24), canal?, surfaces?(<=32 分层地面补丁), slots(1..64) }, blocks(1..32, 每块<=32 items) }，详见 planet_guide({ topic: \"expert\" })。",
+  lots: "v2 按稳定地块键精确控制（最多 64 项）：{ [lotKey]: { model?, mergeWith?(<=4), setback?(0..40mm), gap?(0..30mm), scale?(0.3..2.0), yaw?, minLevel?(1..6) } }。",
+  terrain: "v2 岛内自定义路网与水系：{ roads?(<=16 折线), water?(<=8 折线含 bridges), plaza?: { x, z, r? }, zoneGround?: { [zone]: ground } }。",
+  qualityProfile: "v2 质检档位：default（默认）或 denseCity（高密度都市，放宽天际线比与高楼间距提醒阈值）。",
   remove: "v2 隐藏的自动生成地块稳定键列表（最多 200 项），规划器会跳过这些地块。",
 };
 
 const BLUEPRINT_TOOL_KEY = { type: "string", description: "岛屿 key，用 planet_islands 查询。" };
 const BLUEPRINT_APPLY_WINDOW_MS = 60_000;
-const BLUEPRINT_MAX_APPLIES = 10;
+const BLUEPRINT_MAX_APPLIES = 30;
 
 function blueprintToolSessionId(exec) {
   const id = exec?.agent?.session?.id;
@@ -1194,7 +1497,7 @@ export function registerBlueprintTools(ctx, host, { now = Date.now, assets, pres
   const applyCalls = new Map();
   const unknownSession = Symbol("unknown planet tool session");
   let lastSweep;
-  const limitError = () => blueprintToolError("此会话的草稿写入和预设变更合计每分钟最多 10 次，请稍后再继续。");
+  const limitError = () => blueprintToolError(`此会话的草稿写入和预设变更合计每分钟最多 ${BLUEPRINT_MAX_APPLIES} 次，请稍后再继续。`);
   const keyError = () => blueprintToolError("请填写 planet_islands 列出的岛屿 key。");
 
   function takeWriteSlot(exec) {
@@ -1231,13 +1534,14 @@ export function registerBlueprintTools(ctx, host, { now = Date.now, assets, pres
       });
     }
 
-    function registerChecked(name, description, properties, required, execute, { writes = true } = {}) {
-      const limitHelp = "草稿写入与预设变更共用每会话每分钟 10 次额度。";
+    function registerChecked(name, description, properties, required, execute, { writes = true, skipRateLimit } = {}) {
+      const limitHelp = `草稿写入与预设变更共用每会话每分钟 ${BLUEPRINT_MAX_APPLIES} 次额度。`;
       register(name, description + (writes ? limitHelp : ""), properties, required, (args, exec) => {
-        const by = writes ? takeWriteSlot(exec) : undefined;
-        if (writes && by === undefined) return limitError();
         const errors = [];
         const params = bpRecord(args, "参数", errors);
+        const bypassLimit = typeof skipRateLimit === "function" && params && skipRateLimit(params);
+        const by = writes && !bypassLimit ? takeWriteSlot(exec) : undefined;
+        if (writes && !bypassLimit && by === undefined) return limitError();
         if (!params || errors.length) return blueprintToolError("参数必须是普通 JSON 对象。");
         for (const key of required) {
           if (!Object.hasOwn(params, key)) return blueprintToolError(`缺少参数 ${key}。`);
@@ -1248,6 +1552,9 @@ export function registerBlueprintTools(ctx, host, { now = Date.now, assets, pres
           const blankAllowed = key === "icon" || key === "note" && !required.includes("note");
           if (type === "string" && (typeof value !== "string" || !blankAllowed && !value.trim())) {
             return blueprintToolError(`参数 ${key} 必须是${blankAllowed ? "" : "非空"}字符串。`);
+          }
+          if (type === "boolean" && typeof value !== "boolean") {
+            return blueprintToolError(`参数 ${key} 必须是布尔值。`);
           }
           if (type === "object" && (!bpRecord(value, key, errors) || errors.length)) {
             return blueprintToolError(`参数 ${key} 必须是普通 JSON 对象。`);
@@ -1269,7 +1576,22 @@ export function registerBlueprintTools(ctx, host, { now = Date.now, assets, pres
       });
     }
 
-    function registerDraft(name, description, properties, required, execute, { writes = true } = {}) {
+    function formatQualityFeedback(q) {
+      if (!q) return "";
+      const hardErrors = Array.isArray(q.errors) ? q.errors : (q.pass ? [] : (q.problems ?? []));
+      const softWarnings = Array.isArray(q.warnings) ? q.warnings : [];
+      if (q.pass) {
+        if (softWarnings.length) {
+          return ` 质量检查（1/3/6 级，和内置预设同一套）：通过；软性提醒（warnings，不阻塞通过）：${softWarnings.join("；")}。`;
+        }
+        return " 质量检查（1/3/6 级，和内置预设同一套）：通过。";
+      }
+      const errList = hardErrors.length ? hardErrors : (q.problems ?? []);
+      const warnSuffix = softWarnings.length ? ` 另附软性提醒（warnings）：${softWarnings.join("；")}。` : "";
+      return ` 质量检查（1/3/6 级，和内置预设同一套）发现问题，玩家会在预览卡上看到，请先修好硬性错误（errors）：${errList.join("；")}。${warnSuffix}`;
+    }
+
+    function registerDraft(name, description, properties, required, execute, { writes = true, skipRateLimit } = {}) {
       registerChecked(name, description, properties, required, async (params, author) => {
         if (!drafts) return blueprintToolError("岛屿草稿服务不可用，请重启启用岛屿草稿的宿主。");
         if (!isBlueprintKey(params.key)) return keyError();
@@ -1279,16 +1601,18 @@ export function registerBlueprintTools(ctx, host, { now = Date.now, assets, pres
         const modelSummary = Array.isArray(result.modelSummary) && result.modelSummary.length
           ? result.modelSummary
           : (Array.isArray(q?.modelSummary) && q.modelSummary.length ? q.modelSummary : undefined);
-        const check = !q ? ""
-          : q.pass ? " 质量检查（1/3/6 级，和内置预设同一套）：通过。"
-            : ` 质量检查（1/3/6 级，和内置预设同一套）发现问题，玩家会在预览卡上看到，请先修好：${q.problems.join("；")}。`;
+        const check = formatQualityFeedback(q);
         const modelNote = formatModelSummaryNote(modelSummary);
+        const diffNote = result.mapDiff?.summary ? ` 布局变更（mapDiff）：${result.mapDiff.summary}。` : "";
+        const prefix = result.dryRun
+          ? "试跑预览（dryRun，未保存草稿，不消耗写入额度）。"
+          : `草稿第 ${result.step} 步已保存，玩家可在星球上看到预览。只有玩家确认后才会应用到正式岛屿。`;
         return {
           ...result,
           ...(modelSummary ? { modelSummary } : {}),
-          message: `草稿第 ${result.step} 步已保存，玩家可在星球上看到预览。只有玩家确认后才会应用到正式岛屿。${check}${modelNote}`,
+          message: `${prefix}${check}${diffNote}${modelNote}`,
         };
-      }, { writes });
+      }, { writes, skipRateLimit });
     }
 
     async function stageHistory(key, rev, author) {
@@ -1300,8 +1624,8 @@ export function registerBlueprintTools(ctx, host, { now = Date.now, assets, pres
 
     // the guide for AIs who build islands (lib/guide/*.md, decision 154): planet_guide() lists the topics
     register("planet_guide",
-      "读星球造岛教程（给 AI 的）：成长算法、内置预设怎么设计、地面层级、质量检查、造模型和复用、岛的形状、蓝图字段。不带参数列出主题；带 topic 读一篇。改岛前请先读 index、growth、presets 和 quality。",
-      { topic: { type: "string", description: "主题名，例如 index、growth、blueprint、presets、ground、quality、models、shape。" } }, [],
+      "读星球造岛教程（给 AI 的）：成长算法、内置预设怎么设计、地面层级、质量检查、造模型和复用、岛的形状、蓝图字段，以及进阶指南（expert：手写街区模板、挖河架桥、单地块控位、多边形 extrude）。不带参数列出主题；带 topic 读一篇。改岛前请先读 index、growth、presets 和 quality。",
+      { topic: { type: "string", description: "主题名，例如 index、growth、blueprint、presets、ground、quality、models、shape、expert。" } }, [],
       ({ topic } = {}) => guideTopic(topic));
 
     register("planet_islands",
@@ -1317,12 +1641,20 @@ export function registerBlueprintTools(ctx, host, { now = Date.now, assets, pres
       });
 
     registerDraft("planet_island_apply",
-      "你是总规划师：校验并保存一步岛屿生成配方草稿。推荐工作流：先用 planet_islands 查岛与可用模型，用 planet_island_map 查看分区与语义锚点位置；第一步选风格（style）与布局（plan.kind 如 ringGrid、plan.shape）；第二步定分区份额与模型池（plan.zones）、天际线（plan.skyline）、绿地留白（plan.green），配合语义锚点（anchors）、微簇（vignettes）与各级解锁（stages），必要时用 planet_asset_import 导入自制模型放入 pool/anchors/replace（岛上 AI 模型合计不超过 6 万三角形）；最后用 planet_island_view 检查 1/3/6 级与多角度效果。不再推荐手算 placements 绝对坐标。提交完整蓝图时请保留想继续使用的已有字段。玩家确认后，草稿才会应用到正式岛屿。",
+      "你是总规划师：校验并保存一步岛屿生成配方草稿（传 dryRun: true 可零额度试跑校验、质量检查与 mapDiff 变更摘要而不写入草稿）。推荐工作流：先用 planet_islands 查岛与可用模型，用 planet_island_map 查看分区、稳定地块键与语义锚点位置；支持 style（含解耦 ground/roadMarkings/lampStyle/leisureStyle）、plan（含 kind/ringGrid、zones、skyline、green）、template（自定义骨架+街区模板）、lots（按地块键指定模型/mergeWith/setback/gap）、terrain（自定义路网/水系桥梁/分区地面）、anchors、vignettes、stages、replace 与 qualityProfile（default / denseCity）；最后用 planet_island_view 检查 1/3/6 级与多角度/自由机位效果。提交完整蓝图时请保留想继续使用的已有字段。玩家确认后，草稿才会应用到正式岛屿。",
       {
         key: BLUEPRINT_TOOL_KEY,
-        blueprint: { type: "object", description: "完整蓝图，包含 v: 1 或 v: 2。可选字段 style、plan（含 kind/ringGrid、zones、skyline、green）、anchors、stages、vignettes、fillers、leisure、coast、landmark、growth（style / preset / homes）、replace（houses / fillers / infra / works）、note；旧版兼容 placements（每项可选 minLevel: 1–6，建议改用 anchors）和 remove。" },
+        blueprint: { type: "object", description: "完整蓝图，包含 v: 1 或 v: 2。可选字段 style（含 ground/roadMarkings/lampStyle/leisureStyle）、plan（含 kind/ringGrid、zones、skyline、green）、template、lots、terrain、qualityProfile、anchors、stages、vignettes、fillers、leisure、coast、landmark、growth（style / preset / homes）、replace（houses / fillers / infra / works）、note；旧版兼容 placements（每项可选 minLevel: 1–6，建议改用 anchors）和 remove。" },
         note: draftNote,
-      }, ["key", "blueprint"], ({ key, blueprint, note }, { by }) => drafts.put(key, blueprint, { by, note }));
+        dryRun: { type: "boolean", description: "true 只试跑校验、两级质检（errors/warnings）和 mapDiff 变更摘要，不保存草稿且不消耗每分钟写入额度。" },
+      }, ["key", "blueprint"], ({ key, blueprint, note, dryRun }, { by }) => {
+        if (dryRun) {
+          return typeof drafts.dryRun === "function"
+            ? drafts.dryRun(key, blueprint, { by })
+            : host.validateDraft(key, blueprint, by).then((r) => r.ok ? { ok: true, dryRun: true, warnings: r.warnings ?? [], changed: [] } : r);
+        }
+        return drafts.put(key, blueprint, { by, note });
+      }, { skipRateLimit: (params) => params.dryRun === true });
 
     registerDraft("planet_island_undo",
       "把正式岛屿的上一版蓝图放入草稿预览。如果上一版为空，预览默认岛屿。玩家确认后才会恢复正式岛屿。",
@@ -1367,7 +1699,7 @@ export function registerBlueprintTools(ctx, host, { now = Date.now, assets, pres
     }
 
     register("planet_asset_import",
-      "把本地模型导入星球资产库，导入后各岛都能复用。按小人的比例做，不要按真实尺寸：小人约 36 模型毫米高，门至少 26×48，一层楼约 58（详见 planet_guide 的 models）。GLB 的 1 米换算为 5 模型毫米，所以小人相当于 7.2 米、一层楼约 11.5 米。积木 JSON 示例为 {\"parts\":[{\"shape\":\"box\",\"size\":[10,20,10],\"color\":\"#ffcc66\",\"mat\":\"toon\"}]}，尺寸和 pos 用模型毫米，rot 用弧度。shape 可选 box、cyl、cone、sphere，mat 可选 toon、glass、window（白天玻璃、夜晚暖光）、glow。GLB 最多 20 MiB，积木最多 2000 块，每个模型最多 20 万个三角形（单岛 AI 模型实例合计上限 6 万三角形）。导入后建议立刻用 planet_asset_view 检查四视图，需要修改时用 planet_asset_update 原地更新。",
+      "把本地模型导入星球资产库，导入后各岛都能复用。按小人的比例做，不要按真实尺寸：小人约 36 模型毫米高，门至少 26×48，一层楼约 58（详见 planet_guide 的 models）。GLB 的 1 米换算为 5 模型毫米，所以小人相当于 7.2 米、一层楼约 11.5 米。积木 JSON 示例为 {\"parts\":[{\"shape\":\"box\",\"size\":[10,20,10],\"color\":\"#ffcc66\",\"mat\":\"toon\"}]}，尺寸和 pos 用模型毫米，rot 用弧度。shape 可选 box、cyl、cone、sphere、wedge（坡面）、gable（双坡顶）、arch（拱门/券廊）、extrude（多边形拉伸，见 expert）；可选 lines: true 描边与 door: { pos, w, h, color?, arch? } 可开合门；mat 可选 toon、glass、window（白天玻璃、夜晚暖光）、glow。GLB 最多 20 MiB，积木最多 2000 块，每个模型最多 20 万个三角形（单岛 AI 模型加权上限 12 万三角形、同款复用半价、原始上限 18 万），最多保留 24 组独立颜色。导入后建议立刻用 planet_asset_view 检查四视图，需要修改时用 planet_asset_update 原地更新。",
       {
         path: { type: "string", description: "本地 .glb 或 .json 模型文件的绝对路径，支持空格，不含 .. 路径段。" },
         name: { type: "string", description: "资产的显示名称。" },

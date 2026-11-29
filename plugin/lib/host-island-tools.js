@@ -6,6 +6,7 @@ const closeAngles = ["视角一", "视角二", "视角三", "视角四"];
 const VIEWS = new Set(["overview", "street", "closeup"]);
 const VIEW_LABELS = { overview: "俯瞰", street: "街道近景", closeup: "特写" };
 const windowMs = 60_000;
+const ISLAND_VIEW_MAX_PER_MIN = 15;
 const ASSET_VIEW_MAX_PER_MIN = 12;
 
 function round1(n) {
@@ -178,7 +179,7 @@ export function registerIslandTools(ctx, { read, render, renderAsset, assets, pe
       return island ? { text: await island.map() } : missing;
     });
 
-  register("planet_island_view", "在宿主的无头浏览器为一座岛截图，用来验收生成配方：默认渲染示例居民小人（showPeople: true）方便对照 36mm 身高与门洞比例；可用 level 分别看 1、3、6 级，用 view 选 overview/street/closeup + focus 对准建筑，用 night: true 看夜景；也支持传 shots（1–6 个自由 3D 机位，支持 from/lookAt 街道人眼或 target/yaw/pitch/dist 环绕与独立 hour）一次连拍多张带标签截图。当前模型不支持图片或机器没有浏览器时返回文字地图。每个会话每分钟最多六次。",
+  register("planet_island_view", "在宿主的无头浏览器为一座岛截图，用来验收生成配方：默认渲染示例居民小人（showPeople: true）方便对照 36mm 身高与门洞比例；可用 level 分别看 1、3、6 级，用 view 选 overview/street/closeup + focus 对准建筑，用 night: true 看夜景；也支持传 shots（1–6 个自由 3D 机位，支持 from/lookAt 街道人眼或 target/yaw/pitch/dist 环绕与独立 hour）一次连拍多张带标签截图。当前模型不支持图片或机器没有浏览器时返回文字地图。每个会话每分钟最多 15 次。",
     {
       key, draft, level,
       angles: { type: "integer", minimum: 1, maximum: 4, description: "截图张数，默认 3（未传 shots 时生效）。" },
@@ -218,7 +219,7 @@ export function registerIslandTools(ctx, { read, render, renderAsset, assets, pe
       const at = now(), id = exec?.agent?.session?.id ?? "";
       for (const [session, times] of calls) if (at - times.at(-1) >= windowMs) calls.delete(session);
       const recent = (calls.get(id) ?? []).filter(time => at - time < windowMs);
-      if (recent.length >= 6) return { text: "此会话每分钟最多查看六次截图。可继续使用 planet_island_map。" };
+      if (recent.length >= ISLAND_VIEW_MAX_PER_MIN) return { text: `此会话每分钟最多查看 ${ISLAND_VIEW_MAX_PER_MIN} 次截图。可继续使用 planet_island_map。` };
       calls.set(id, [...recent, at]);
 
       const island = await read(key, draft, level);

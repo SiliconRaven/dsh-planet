@@ -230,13 +230,13 @@ test("draft tools reject invalid parameters and share a sliding write limit acro
     ["planet_draft_place", { key, placement, note }], ["planet_draft_remove", { key, index: 0, note }],
     ["planet_island_undo", { key }], ["planet_island_restore", { key, rev: 3 }],
   ];
-  await Promise.all(Array.from({ length: 5 }, (_, i) => apply(session, i)));
+  await Promise.all(Array.from({ length: 25 }, (_, i) => apply(session, i)));
   app.at(30_000);
   for (const [name, args] of writes) assert.equal((await app.run(name, args, session)).ok, true);
   assert.match((await app.run("planet_draft_place", { key, placement }, session)).errors[0], /缺少参数 note/);
   app.at(59_999);
-  assert.match((await apply(execFor("limited"), 0)).errors[0], /每分钟最多 10 次/);
-  for (const [name, args] of writes) assert.match((await app.run(name, args, session)).errors[0], /每分钟最多 10 次/);
+  assert.match((await apply(execFor("limited"), 0)).errors[0], /每分钟最多 30 次/);
+  for (const [name, args] of writes) assert.match((await app.run(name, args, session)).errors[0], /每分钟最多 30 次/);
   assert.equal((await app.run("planet_asset_tag", { id: asset.id, tags: ["草稿"] }, session)).ok, true);
   assert.equal((await app.run("planet_draft_status", { key: "ws:no-draft" }, session)).draft, null);
   assert.deepEqual(await apply(execFor("independent"), 0), invalid);
@@ -250,9 +250,9 @@ test("draft tools reject invalid parameters and share a sliding write limit acro
     ["planet_draft_status", { key: "bad-key" }],
   ]) assert.equal((await app.run(name, args, execFor("invalid"))).ok, false);
   app.at(60_000);
-  await Promise.all(Array.from({ length: 5 }, (_, i) => apply(session, i)));
-  assert.match((await apply(session, 0)).errors[0], /每分钟最多 10 次/);
-  assert.equal(app.calls.filter(([type]) => type === "put").length, 11);
+  await Promise.all(Array.from({ length: 25 }, (_, i) => apply(session, i)));
+  assert.match((await apply(session, 0)).errors[0], /每分钟最多 30 次/);
+  assert.equal(app.calls.filter(([type]) => type === "put").length, 51);
 });
 
 test("apply requests without valid session IDs share one fallback bucket", async () => {
@@ -260,9 +260,9 @@ test("apply requests without valid session IDs share one fallback bucket", async
   app.mount();
   const contexts = [undefined, {}, { sessionId: "spoofed" }, execFor(""), execFor(null), execFor(99)];
   const apply = (exec) => app.run("planet_island_apply", { key: island.key, blueprint }, exec);
-  const results = await Promise.all(Array.from({ length: 11 }, (_, i) => apply(contexts[i % contexts.length])));
-  assert.equal(results.filter((result) => result.ok).length, 10);
+  const results = await Promise.all(Array.from({ length: 31 }, (_, i) => apply(contexts[i % contexts.length])));
+  assert.equal(results.filter((result) => result.ok).length, 30);
   assert.ok(app.calls.every((call) => call[3].by === "agent:unknown"));
-  assert.match(results[10].errors[0], /每分钟最多 10 次/);
+  assert.match(results[30].errors[0], /每分钟最多 30 次/);
   assert.equal((await apply(execFor("unknown"))).ok, true);
 });

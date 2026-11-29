@@ -3,9 +3,13 @@
 // carries { rev, by, at, note, current } for the scene (scene/blueprint.js) and the island card. The
 // host's asset list rides along as world.assets. Islands without a blueprint stay as they are.
 import { BIOMES, EXTRAS, HOUSE_STYLES, TERRAINS } from "../shared/styles.js";
+import { LAMP_STYLES, ROAD_MARKINGS, STYLE_GROUNDS } from "../shared/recipe.js";
 import { levelAt } from "../shared/growth.js";
 
 const has = (o, k) => typeof k === "string" && Object.hasOwn(o, k);
+const GROUND_SET = new Set(STYLE_GROUNDS);
+const ROAD_MARKING_SET = new Set(ROAD_MARKINGS);
+const LAMP_STYLE_SET = new Set(LAMP_STYLES);
 
 /** The blueprint's style over the island's: only names the client knows; palette 0–7; extras ≤ 6. */
 export function bpStyle(style, bs) {
@@ -19,6 +23,13 @@ export function bpStyle(style, bs) {
   if (Array.isArray(bs.extras)) {
     const ex = bs.extras.filter((x) => has(EXTRAS, x)).slice(0, 6);
     if (ex.join("+") !== (out.extras ?? []).join("+")) { out.extras = ex; changed = true; }
+  }
+  if (typeof bs.ground === "string" && GROUND_SET.has(bs.ground) && bs.ground !== out.ground) { out.ground = bs.ground; changed = true; }
+  if (typeof bs.roadMarkings === "string" && ROAD_MARKING_SET.has(bs.roadMarkings) && bs.roadMarkings !== out.roadMarkings) { out.roadMarkings = bs.roadMarkings; changed = true; }
+  if (typeof bs.lampStyle === "string" && LAMP_STYLE_SET.has(bs.lampStyle) && bs.lampStyle !== out.lampStyle) { out.lampStyle = bs.lampStyle; changed = true; }
+  if (typeof bs.leisureStyle === "string" && (bs.leisureStyle === "auto" || bs.leisureStyle === "none" || has(HOUSE_STYLES, bs.leisureStyle)) && bs.leisureStyle !== out.leisureStyle) {
+    out.leisureStyle = bs.leisureStyle;
+    changed = true;
   }
   if (!changed && !recolor) return style;
   // (a new palette is only a recolour: the island stays its preset, its shape and plan with it.

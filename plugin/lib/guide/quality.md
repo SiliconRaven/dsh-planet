@@ -7,10 +7,19 @@
 
 - 你的每一步草稿写入（`planet_island_apply`、`planet_draft_place`、`planet_draft_remove`、`planet_island_undo`、
   `planet_island_restore`，以及 `planet_preset_apply`）之后，宿主把草稿按这座岛**现在的大小和住宅数**，
-  在 **1、3、6 级**各排一遍，跑和内置预设同一套检查。
-- 结果在工具返回的 `quality` 里（`pass`、每一级的计数、`problems`），`message` 里写着
-  「质量检查（1/3/6 级，和内置预设同一套）：通过。」或列出问题。最多列 10 条，每条以「N 级：」开头。
-- 玩家在草稿预览卡上看到同样的问题。有问题时玩家仍能「采用」，但要再点一次确认——所以先修好再请玩家采用。
+  在 **1、3、6 级**各排一遍，跑和内置预设同一套检查；也可以用 `planet_island_apply({ key, blueprint, dryRun: true })`
+  零额度试跑而不写入草稿。
+- 质检结果分为两级：
+  - **硬性错误（`errors`）**：决定 `pass` 是否通过（`pass = errors.length === 0`）——包含楼压路、楼重叠、住宅放不下、
+    人走不到、模板漏楼、占位方块、越界等硬伤。玩家预览卡会标红，必须先修好。
+  - **软性提醒（`warnings`）**：设计优化建议，**不会导致 `pass: false`**——包含天际线高度比偏高、高楼间距紧凑、
+    模型缩小 `< 0.55`、同款扎堆、积木悬空部件等。按场景需要决定是否调整。
+- **高密度都市档位（`qualityProfile: "denseCity"`）**：造陆家嘴/曼哈顿这类高密摩天城时，在蓝图顶层写
+  `"qualityProfile": "denseCity"`，宿主会把天际线高度比提醒阈值从 `1.35` 放宽到 `2.2`，高楼间距比阈值从 `8 / 10`
+  放宽到 `18 / 24`，避免正常密集群楼触发多余提醒。
+- 结果在工具返回的 `quality` 里（`pass`、`errors`、`warnings`、每一级的计数、`problems`、`modelSummary`），
+  `planet_island_apply` 还会附带 **`mapDiff`**（本步新增/移除/移动/变更的建筑摘要）。
+- 玩家在草稿预览卡上看到硬性问题。有问题时玩家仍能「采用」，但要再点一次确认——所以先修好全部 `errors` 再请玩家采用。
 - `planet_draft_status` 也返回最近一次检查。
 - 草稿是「回到默认岛」（蓝图为空）时不检查。岛屿目录还没有布局数据时会说「打开一次星球同步后才能检查」。
 
@@ -91,10 +100,10 @@
   **怎么修**：先看 `planet_island_map` 中目标分区的真实地块宽深，把模型改小到贴近地块大小后用 `planet_asset_update` 原地更新。
 - **同款模型扎堆**：同一分区里同一款自制模型连续或总数过多（池里有多种模型时连续/扎堆 ≥ 5 栋，或单区总数 ≥ 7 栋）时会报警。
   **怎么修**：在 `plan.zones.*.pool` 里多放 2–4 款不同体量的模型，并用 `{ model, weight, max }` 限制单款上限。
-- **天际线高度比过高**：自制建筑最高高度超过岛半径的 `1.35` 倍（`maxCustomHeight / islandRadius > 1.35`）时会报警。
-  **怎么修**：先看 `planet_island_map` 顶部的岛半径和 `maxHeightRatio`，降低超高塔的高度或只在足够大的岛上放高塔。
-- **高楼过密 / 立面贴面遮挡**：高度超过 `120 mm` 的自制高楼与邻楼水平净距过小（相邻对 `min(hA, hB) / gap > 8` 或高楼 `h / nearestGap > 10` 且净距 `< 18 mm`）时会报警，并给出坐标、高度和净距（mm）。
-  **怎么修**：缩小高楼占地、在 `plan.zones.*.pool` 里混入低矮配楼并用 `max` 限制高楼数量，或提高 `plan.green` 留白。
+- **天际线高度比过高**（软性 `warning`）：默认档位下自制建筑最高高度超过岛半径的 `1.35` 倍（`qualityProfile: "denseCity"` 为 `2.2` 倍）时会提醒。
+  **怎么修**：先看 `planet_island_map` 顶部的岛半径和 `maxHeightRatio`，降低超高塔的高度，或对都市岛设置 `qualityProfile: "denseCity"`。
+- **高楼过密 / 立面贴面遮挡**（软性 `warning`）：高度超过 `120 mm` 的自制高楼与邻楼水平净距过小（默认档位 `min(hA, hB) / gap > 8` 或 `h / nearestGap > 10` 且净距 `< 18 mm`；`denseCity` 档位放宽至 `18 / 24`）时会提醒，并给出坐标、高度和净距（mm）。
+  **怎么修**：用 `lots.<key>.gap` / `setback` 拉开间距，在 `plan.zones.*.pool` 里混入低矮配楼并用 `max` 限制高楼数量，或提高 `plan.green` 留白。
 - **积木模型几何问题**：底面悬空（`minY > 2 mm`）、埋地（`minY < -4 mm`）、水平中心明显偏离原点、或有悬空未支撑的子部件时，
   在 `planet_asset_import` / `planet_asset_update` 返回的 `warnings` 以及草稿质量检查里都会指出具体模型和部件。
   **怎么修**：用 `planet_asset_view({ id })` 确认后修改坐标，再用 `planet_asset_update` 原地更新。
@@ -117,4 +126,4 @@
 1. 先修「住宅数不对」和「人走不到」：这两项说明地不够或堵了，其它问题常跟着消失。
 2. 再修「压路」「重叠」。
 3. 最后调「空地」：加东西永远比挪东西容易。
-4. 每次只改一个原因，提交，读新的检查结果。每分钟只有 10 次写入。
+4. 每次只改一个原因，先用 `dryRun: true` 试跑看 `errors` / `warnings` / `mapDiff`，确认后再正式写入（每分钟 30 次写入额度，`dryRun` 不计额度）。

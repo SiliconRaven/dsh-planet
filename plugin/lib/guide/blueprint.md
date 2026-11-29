@@ -30,6 +30,10 @@
 | `style.terrain` | `plain`、`hills`、`cliffs`、`lake`、`archipelago` | 地形 |
 | `style.palette` | 整数 0–7 | 配色编号；超过该风格的配色数时循环取 |
 | `style.extras` | 目录 `extras` 里的 ID，最多 6 个 | 主题装饰（windmill、lighthouse、airship、castleTower……） |
+| `style.ground`（v2） | `auto`、`grass`、`asphalt`、`concrete`、`cobble`、`flagstone`、`brick`、`dirt`、`gravel`、`cinder` | 解耦地面材质（不再和 `houseStyle`/`biome` 绑定） |
+| `style.roadMarkings`（v2） | `auto`、`none`、`dashed`、`neon`、`cobble`、`brick` | 解耦道路标线（`dashed` 画现代白虚线无霓虹条，`none` 纯路面） |
+| `style.lampStyle`（v2） | `auto`、`none`、`modern` 或任意风格 ID | 解耦路灯（`modern` 现代暖白 LED 钢杆路灯，`none` 隐藏路灯） |
+| `style.leisureStyle`（v2） | `auto`、`none` 或任意风格 ID | 解耦休闲设施（`none` 隐藏，或借用其他风格的休闲设施） |
 | `plan.kind` | `grid`、`ringGrid`、`axis`、`square`、`harbor`、`organic` | 规划方式（见下） |
 | `plan.turn` | 度，−180 到 180 | 主轴从码头方向转开多少（`harbor` 和非蒸汽的 `organic` 没有主轴） |
 | `plan.density` | 0–1 | 剩下的地块里盖风格建筑的比例（替代按等级递增的比例） |
@@ -47,15 +51,30 @@
 | `anchors`（v2） | 数组，≤ 64 项 | 把模型放在语义位置 |
 | `stages`（v2） | 对象，键 `"1"`–`"6"` | 各级的解锁、密度、层数 |
 | `vignettes`（v2） | 数组，≤ 32 项 | 自定义成组小场景 |
-| `replace`（v2） | `{ houses, fillers, infra, works }` | 用模型替换住宅和各类建筑 |
+| `replace`（v2） | `{ houses, fillers, infra, works }` | 用模型替换住宅（支持数组池与按层映射）和各类建筑 |
+| `terrain.zoneGround`（v2） | `{ [zone]: ground }` | 按分区覆写地面材质（例如核心区水泥、滨海石板、绿地草地） |
+| `qualityProfile`（v2） | `default`、`denseCity` | 质检档位：`denseCity` 放宽超高都市天际线与间距提醒阈值 |
 | `placements`（v2，旧） | 数组 | 绝对坐标摆放，不推荐 |
 | `remove`（v2，旧） | 地块键数组，≤ 200 项 | 隐藏自动生成的地块，旧建造模式留下的，AI 一般用不上 |
 
-### style
+### style（含 v2 解耦视觉覆写）
 
 改了 `style` 里的房屋风格、地貌、地形或主题装饰，这座岛就不再算某个内置预设；没写 `plan.shape` 时轮廓改用
 「同一房屋风格的第一个内置预设」的轮廓（没有就是 `round`）。**只改配色不算**：岛还是原来的预设，轮廓、规划都不变。
 配色只认编号，不认颜色值。
+
+v2 支持用 `ground`、`roadMarkings`、`lampStyle`、`leisureStyle` 把现代都市/写实材质与风格彻底解耦，例如想要现代上海风格但不要赛博粉蓝霓虹：
+
+```json
+"style": {
+  "houseStyle": "cyberpunk",
+  "biome": "city",
+  "ground": "asphalt",
+  "roadMarkings": "dashed",
+  "lampStyle": "modern",
+  "leisureStyle": "none"
+}
+```
 
 ### plan.kind：六种规划
 
@@ -171,19 +190,37 @@
 
 ```json
 "replace": {
-  "houses": { "2": "asset-low…", "3+": "asset-tall…" },
+  "houses": {
+    "2": ["asset-low-a", "asset-low-b"],
+    "3+": ["asset-tall-a", "asset-tall-b"]
+  },
   "fillers": { "guildhall": "asset-…" },
   "infra": { "windmill": "asset-…", "lamp": "asset-…" },
   "works": { "library": "asset-…" }
 }
 ```
 
-- `houses` 既可以填单个资产 ID 字符串（全部住宅共用），也可以填**按层数映射的对象**，键支持 `"1"`–`"9"`、`"1+"`–`"9+"` 和 `"default"`，值为资产 ID。
-  按住宅层数匹配顺序：精确层数（如 `"2"`）→ 不大于该层数的最大 `"K+"`（如 `"3+"` 匹配 3 层和 4 层）→ `"default"` → 都不匹配时保留风格自带住宅（例如省略 `"1"` 和 `"default"`，1 级营地仍显示自带帐篷）。
+- `houses` 支持三种写法：
+  1. 单个资产 ID 字符串（全部住宅共用）；
+  2. **模型池数组** `["asset-a", "asset-b"]`（1–8 个资产 ID，多栋住宅按序号自动轮换，避免千篇一律）；
+  3. **按层数映射的对象**，键支持 `"1"`–`"9"`、`"1+"`–`"9+"` 和 `"default"`，每个值既可以是单个 ID 也可以是 1–8 个 ID 的数组池。
+  匹配顺序：精确层数（如 `"2"`）→ 不大于该层数的最大 `"K+"`（如 `"3+"` 匹配 3 层和 4 层）→ `"default"` → 都不匹配时保留风格自带住宅（省略 `"1"` 和 `"default"` 时，1 级营地仍显示自带帐篷）。
 - `fillers` 的键是本风格自带建筑 ID，值为资产 ID。`infra` 的键是 12 种升级设施，
   `works` 的键是 `yard engine library observatory radioHut guild`，值可以是自带模型或资产 ID。
 - `replace.houses` 在每栋住宅地块里放**一份完整模型**（不会按楼层叠放），等比缩放到该住宅的占地内且不放大；
   `replace.fillers` 同样等比缩放到原自带建筑的占地里。
+
+### 分区地面（`terrain.zoneGround`）与都市质检档位（`qualityProfile`）
+
+```json
+"terrain": {
+  "zoneGround": { "core": "concrete", "commercial": "asphalt", "waterfront": "flagstone", "green": "grass" }
+},
+"qualityProfile": "denseCity"
+```
+
+- `terrain.zoneGround` 可以按分区（`core`、`commercial`、`residential`、`waterfront`、`green`、`plaza`、`all`）覆写地面材质（同 `style.ground` 列表）。
+- 高密都市岛可加 `"qualityProfile": "denseCity"`，配合 `planet_island_apply({ key, blueprint, dryRun: true })` 零额度试跑看 `errors`/`warnings` 和 `mapDiff`。
 
 ### growth
 
@@ -243,3 +280,7 @@
 必须不存在），预设里引用的自制模型（地标、分区模型池、锚点、微簇、`replace`、摆放）会一起带上；整包最多 64 MiB。
 `planet_bundle_import({ path })` 导入：同样内容的模型复用同一个 ID，预设重名时另存为「名字 (2)」。
 导入只往库里加东西，要在岛上看到效果，再套用导入的预设。
+
+---
+
+> **进阶能力**：如果你需要手写街区模板（含分层地面 `surfaces`）、挖河架桥、合并/微调单个地块等进阶能力，请读 `planet_guide({ topic: "expert" })`。

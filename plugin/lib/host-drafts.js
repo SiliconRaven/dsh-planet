@@ -10,7 +10,11 @@ import {
 
 const DRAFTS_PATH = "/api/dsh-planet/drafts";
 const DRAFT_STEP_LIMIT = 200;
-const DRAFT_FIELDS = new Set(["v", "style", "plan", "fillers", "leisure", "coast", "landmark", "growth", "note", "placements", "replace", "remove", "anchors", "stages", "vignettes"]);
+const DRAFT_FIELDS = new Set([
+  "v", "style", "plan", "fillers", "leisure", "coast", "landmark", "growth", "note",
+  "placements", "replace", "remove", "anchors", "stages", "vignettes",
+  "template", "lots", "terrain", "qualityProfile",
+]);
 const DRAFT_TOKEN = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u;
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isRev = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -55,7 +59,11 @@ const publicDraft = (draft) => {
 const publicOutcome = ({ outcome, at, rev }) => ({ outcome, at, ...(outcome === "committed" && { rev }) });
 const draftMutationResponse = (result) => result.code === "not_found" ? blueprintResponse(result, 404) : blueprintMutationResponse(result);
 
-export function createDraftHost(storeDir, host, { now = Date.now, warn, inspectPlacements, inspectQuality, assets, usedBy } = {}) {
+export function createDraftHost(storeDir, host, {
+  now = Date.now, warn, inspectPlacements, inspectQuality, inspectDiff, inspectDryRun, assets, usedBy,
+} = {}) {
+  const diffFn = inspectDiff ?? inspectQuality?.diff;
+  const dryRunFn = inspectDryRun ?? inspectQuality?.dryRun;
   const file = join(storeDir, "drafts.json");
   let drafts = new Map(), outcomes = new Map(), writes = Promise.resolve();
   let readable = true, cleanupPending = false;
@@ -155,12 +163,26 @@ export function createDraftHost(storeDir, host, { now = Date.now, warn, inspectP
       const step = { at, by, note: cleanNote(note ?? blueprint?.note ?? ""), changed };
       // an AI's step is checked like the built-in presets, at levels 1, 3 and 6 (decision 154): the
       // problems go back to the AI and onto the player's preview card
-      let quality;
+      let quality, mapDiff;
       if (inspectQuality && by.startsWith("agent:") && blueprint !== null) {
         try {
           const q = await inspectQuality(key, blueprint);
           if (q) quality = { ...q, at };
-        } catch { quality = { pass: false, levels: [], problems: ["暂时无法做质量检查（布局出错）。"], at }; }
+        } catch {
+          quality = {
+            pass: false, levels: [],
+            errors: ["暂时无法做质量检查（布局出错）。"],
+            warnings: [],
+            problems: ["暂时无法做质量检查（布局出错）。"],
+            at,
+          };
+        }
+      }
+      if (diffFn && by.startsWith("agent:") && blueprint !== null) {
+        try {
+          const d = await diffFn(key, current, blueprint);
+          if (d) mapDiff = d;
+        } catch { /* mapDiff is advisory; never block draft save */ }
       }
       const draft = { blueprint, baseRev: previous?.baseRev ?? live.rev, at, by, stepCount,
         steps: [...(previous?.steps ?? []), step].slice(-DRAFT_STEP_LIMIT), token: randomUUID(), ...(quality ? { quality } : {}) };
@@ -175,8 +197,75 @@ export function createDraftHost(storeDir, host, { now = Date.now, warn, inspectP
         ok: true, step: stepCount, stepCount, warnings, changed: [...changed],
         ...(quality ? { quality } : {}),
         ...(Array.isArray(quality?.modelSummary) && quality.modelSummary.length ? { modelSummary: quality.modelSummary } : {}),
+        ...(mapDiff ? { mapDiff } : {}),
       };
     });
+  }
+
+  async function dryRun(key, blueprint, { by = "user" } = {}) {
+    if (!readable) return unreadable();
+    if (!isBlueprintKey(key) || !isBlueprintAuthor(by)) {
+      return blueprintFailure("expected an island key and a valid author");
+    }
+    if (!isObject(blueprint)) return blueprintFailure("expected a blueprint object");
+    reconcile();
+    const previous = drafts.get(key), live = host.get(key);
+    const current = previous ? previous.blueprint : live.current;
+    const { ok, normalized, ...result } = await host.validateDraft(key, blueprint, by);
+    if (!ok) return { ok, ...result };
+    const candidate = structuredClone(normalized);
+    const before = current ?? {}, after = candidate ?? {};
+    const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+      .filter((field) => !isDeepStrictEqual(before[field], after[field])).sort();
+    const at = now();
+    let quality, mapDiff;
+    if (dryRunFn) {
+      try {
+        const res = await dryRunFn(key, candidate, current);
+        if (res?.quality) quality = { ...res.quality, at };
+        if (res?.mapDiff) mapDiff = res.mapDiff;
+      } catch {
+        quality = {
+          pass: false, levels: [],
+          errors: ["暂时无法做质量检查（布局出错）。"],
+          warnings: [],
+          problems: ["暂时无法做质量检查（布局出错）。"],
+          at,
+        };
+      }
+    } else {
+      if (inspectQuality) {
+        try {
+          const q = await inspectQuality(key, candidate);
+          if (q) quality = { ...q, at };
+        } catch {
+          quality = {
+            pass: false, levels: [],
+            errors: ["暂时无法做质量检查（布局出错）。"],
+            warnings: [],
+            problems: ["暂时无法做质量检查（布局出错）。"],
+            at,
+          };
+        }
+      }
+      if (diffFn) {
+        try {
+          const d = await diffFn(key, current, candidate);
+          if (d) mapDiff = d;
+        } catch { /* advisory */ }
+      }
+    }
+    const warnings = [...(result.warnings ?? [])];
+    if (inspectPlacements && changed.includes("placements") && candidate?.placements?.length) {
+      try { warnings.push(...await inspectPlacements(key, current, candidate)); }
+      catch { warnings.push("暂时无法检查摆放冲突。"); }
+    }
+    return {
+      ok: true, dryRun: true, warnings, changed,
+      ...(quality ? { quality } : {}),
+      ...(Array.isArray(quality?.modelSummary) && quality.modelSummary.length ? { modelSummary: quality.modelSummary } : {}),
+      ...(mapDiff ? { mapDiff } : {}),
+    };
   }
 
   function put(key, blueprint, { by = "user", note } = {}) {
@@ -310,5 +399,5 @@ export function createDraftHost(storeDir, host, { now = Date.now, warn, inspectP
       async POST({ key, deleteAssets }) { return draftMutationResponse(await discard(key, { deleteAssets })); },
     }),
   ];
-  return { routes, list, status, createdAssets, put, place, remove, applyPreset, historical, commit, discard, withReferenceLock: serialize };
+  return { routes, list, status, createdAssets, dryRun, put, place, remove, applyPreset, historical, commit, discard, withReferenceLock: serialize };
 }

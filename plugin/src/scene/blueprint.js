@@ -19,7 +19,7 @@ import {
 const INFRA_SET = new Set(RECIPE_INFRA_KINDS);
 
 /** Triangles every placed copy of every model on one island may take together; past it the biggest go to boxes. */
-export const ISLAND_TRIANGLES = 150_000;
+export const ISLAND_TRIANGLES = 240_000;
 const BLOCKS_LIMIT = 2 * 1024 * 1024;
 const LOAD_MS = 10_000;
 
@@ -28,25 +28,38 @@ export const HOUSE_FLOOR_KEY = /^([1-9]\+?|default)$/;
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
 const msgOf = (err) => { try { return String(err?.message ?? err).slice(0, 160); } catch { return "出错了"; } };
 
+function pickHousePoolEntry(entry, variant = 0) {
+  if (entry == null) return null;
+  if (Array.isArray(entry)) {
+    const valid = entry.filter((x) => x != null);
+    if (!valid.length) return null;
+    const idx = Math.abs(Math.trunc(finite(variant) ? variant : 0)) % valid.length;
+    return valid[idx];
+  }
+  return entry;
+}
+
 /**
- * Resolve a house replacement spec (single model/string OR per-floor map { "1", "2", "3+", "default" })
- * for a home with `floors` storeys. Returns the matched entry or null (render built-in style home/tent).
+ * Resolve a house replacement spec (single model/string, array pool, OR per-floor map
+ * { "1", "2", "3+", "default" } whose entries may be strings/models or arrays) for a home
+ * with `floors` storeys and deterministic `variant` index. Returns the matched entry or null.
  */
-export function resolveHouseReplacement(housesSpec, floors = 1) {
+export function resolveHouseReplacement(housesSpec, floors = 1, variant = 0) {
   if (housesSpec == null) return null;
   if (typeof housesSpec === "string") return housesSpec;
-  if (typeof housesSpec !== "object" || Array.isArray(housesSpec)) return null;
+  if (Array.isArray(housesSpec)) return pickHousePoolEntry(housesSpec, variant);
+  if (typeof housesSpec !== "object") return null;
   if (typeof housesSpec.build === "function" || (typeof housesSpec.id === "string" && finite(housesSpec.w))) {
     return housesSpec;
   }
   const f = Math.max(1, Math.floor(finite(floors) ? floors : 1));
   const exact = String(f);
-  if (Object.hasOwn(housesSpec, exact) && housesSpec[exact] != null) return housesSpec[exact];
+  if (Object.hasOwn(housesSpec, exact) && housesSpec[exact] != null) return pickHousePoolEntry(housesSpec[exact], variant);
   for (let k = Math.min(9, f); k >= 1; k--) {
     const plusKey = `${k}+`;
-    if (Object.hasOwn(housesSpec, plusKey) && housesSpec[plusKey] != null) return housesSpec[plusKey];
+    if (Object.hasOwn(housesSpec, plusKey) && housesSpec[plusKey] != null) return pickHousePoolEntry(housesSpec[plusKey], variant);
   }
-  if (Object.hasOwn(housesSpec, "default") && housesSpec.default != null) return housesSpec.default;
+  if (Object.hasOwn(housesSpec, "default") && housesSpec.default != null) return pickHousePoolEntry(housesSpec.default, variant);
   return null;
 }
 
@@ -161,10 +174,14 @@ export function islandBlueprint(isl, { assets = [], store = null } = {}) {
       if (e?.state === "err") errors.push(`${what}：「${String(meta.name ?? id).slice(0, 30)}」没加载成：${e.error}`);
       const result = e && e.state !== "loading" ? e.result : null;
       const fp = assetFootprint(result?.ok ? result : meta);
+      const door = (result?.door && typeof result.door === "object")
+        ? result.door
+        : (meta.door && typeof meta.door === "object" ? meta.door : null);
       return {
         id, name: meta.name ?? id, w: fp.w, d: fp.d, h: fp.h,
         tris: result?.triangles ?? (finite(meta.triangles) ? meta.triangles : 0),
         result, isAi: true,
+        ...(door ? { door } : {}),
       };
     }
     const b = typeof id === "string" ? builtinModel(id) : null;
@@ -192,15 +209,30 @@ export function islandBlueprint(isl, { assets = [], store = null } = {}) {
   // ---- the replacements, anchors, zone pools, vignettes, and the landmark
   const replace = cur.replace && typeof cur.replace === "object" ? cur.replace : {};
   let houses = null;
+  let housesPool = null;
   let housesMap = null;
   if (typeof replace.houses === "string") {
     houses = model(replace.houses, "替换住宅");
-  } else if (replace.houses && typeof replace.houses === "object" && !Array.isArray(replace.houses)) {
+  } else if (Array.isArray(replace.houses)) {
+    const arr = replace.houses
+      .filter((id) => typeof id === "string")
+      .map((id, idx) => model(id, `替换住宅 #${idx + 1}`))
+      .filter(Boolean);
+    if (arr.length) housesPool = arr;
+  } else if (replace.houses && typeof replace.houses === "object") {
     const entries = [];
-    for (const [fk, id] of Object.entries(replace.houses)) {
-      if (!HOUSE_FLOOR_KEY.test(fk) || typeof id !== "string") continue;
-      const m = model(id, `替换住宅（${fk} 层）`);
-      if (m) entries.push([fk, m]);
+    for (const [fk, val] of Object.entries(replace.houses)) {
+      if (!HOUSE_FLOOR_KEY.test(fk)) continue;
+      if (typeof val === "string") {
+        const m = model(val, `替换住宅（${fk} 层）`);
+        if (m) entries.push([fk, m]);
+      } else if (Array.isArray(val)) {
+        const arr = val
+          .filter((id) => typeof id === "string")
+          .map((id, idx) => model(id, `替换住宅（${fk} 层 #${idx + 1}）`))
+          .filter(Boolean);
+        if (arr.length) entries.push([fk, arr]);
+      }
     }
     if (entries.length) housesMap = entries;
   }
@@ -263,26 +295,70 @@ export function islandBlueprint(isl, { assets = [], store = null } = {}) {
     }
     if (parts.length) resolvedVignettes.push({ v, parts });
   }
+  // Data-driven custom block template (blueprint.template)
+  const rawTemplate = cur.template && typeof cur.template === "object" && !Array.isArray(cur.template) ? cur.template : null;
+  const templateModelEntries = [];
+  let resolvedTemplateBlocks = null;
+  if (rawTemplate && rawTemplate.blocks && typeof rawTemplate.blocks === "object") {
+    resolvedTemplateBlocks = {};
+    for (const [bName, blk] of Object.entries(rawTemplate.blocks)) {
+      if (!blk || typeof blk !== "object" || !Array.isArray(blk.items)) continue;
+      const items = blk.items.map((it, ii) => {
+        if (!it || typeof it !== "object") return it;
+        if (typeof it.model === "string") {
+          const m = model(it.model, `模板 ${bName} 部件 ${ii + 1}`, { allowInfra: true });
+          if (m) {
+            templateModelEntries.push({ bName, ii, m });
+            return { ...it, _resolved: m };
+          }
+        }
+        return it;
+      });
+      resolvedTemplateBlocks[bName] = { ...blk, items };
+    }
+  }
+  // Per-lot overrides (blueprint.lots)
+  const rawLots = cur.lots && typeof cur.lots === "object" && !Array.isArray(cur.lots) ? cur.lots : null;
+  const resolvedLotEntries = [];
+  if (rawLots) {
+    for (const [lotKey, cfg] of Object.entries(rawLots)) {
+      if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) continue;
+      const m = typeof cfg.model === "string" ? model(cfg.model, `地块 ${lotKey}`, { allowInfra: true }) : null;
+      resolvedLotEntries.push({ lotKey, cfg, m });
+    }
+  }
   const landmark = typeof cur.landmark === "string" ? (isAssetId(cur.landmark) ? model(cur.landmark, "地标") : builtinModel(cur.landmark) ? { id: cur.landmark } : null) : null;
   if (typeof cur.landmark === "string" && !landmark && !isAssetId(cur.landmark) && !INFRA_SET.has(cur.landmark) && !Object.hasOwn(EXTRA_MODELS, cur.landmark)) {
     warnings.push(`地标：没有叫 ${cur.landmark.slice(0, 30)} 的模型`);
   }
 
   // ---- the island's static single-model ceiling (ISLAND_TRIANGLES): protects against absurdly huge models;
-  // per-instance AI triangle budget (60k) is enforced in layoutSteps via pruneAiModelBudget by distance from center.
+  // per-instance AI triangle budget (120k weighted / 180k raw) is enforced in layoutSteps via pruneAiModelBudget.
   const houseUses = [];
   if (houses) {
     houseUses.push({ m: houses, n: Math.max(1, isl.growth?.houses?.length ?? 8) });
+  } else if (housesPool) {
+    const counts = new Map();
+    const homeCount = Math.max(1, isl.growth?.houses?.length ?? 8);
+    for (let idx = 0; idx < homeCount; idx++) {
+      const resolved = resolveHouseReplacement(housesPool, 1, idx);
+      if (resolved) counts.set(resolved, (counts.get(resolved) ?? 0) + 1);
+    }
+    for (const m of housesPool) if (!counts.has(m)) counts.set(m, 1);
+    for (const [m, n] of counts.entries()) houseUses.push({ m, n });
   } else if (housesMap) {
     const mapObj = Object.fromEntries(housesMap);
     const counts = new Map();
     const homeList = Array.isArray(isl.growth?.houses) && isl.growth.houses.length ? isl.growth.houses : [{ floors: 1 }, { floors: 2 }, { floors: 3 }];
-    for (const hm of homeList) {
-      const resolved = resolveHouseReplacement(mapObj, hm?.floors ?? 1);
+    for (let idx = 0; idx < homeList.length; idx++) {
+      const hm = homeList[idx];
+      const resolved = resolveHouseReplacement(mapObj, hm?.floors ?? 1, idx);
       if (resolved) counts.set(resolved, (counts.get(resolved) ?? 0) + 1);
     }
-    for (const [, m] of housesMap) {
-      if (!counts.has(m)) counts.set(m, 1);
+    for (const [, val] of housesMap) {
+      for (const m of Array.isArray(val) ? val : [val]) {
+        if (!counts.has(m)) counts.set(m, 1);
+      }
     }
     for (const [m, n] of counts.entries()) houseUses.push({ m, n });
   }
@@ -290,6 +366,8 @@ export function islandBlueprint(isl, { assets = [], store = null } = {}) {
     ...placed.map((x) => ({ m: x.m, n: 1 })),
     ...houseUses,
     ...fillerSwaps.map(([, m]) => ({ m, n: 2 })),
+    ...templateModelEntries.map((x) => ({ m: x.m, n: 1 })),
+    ...resolvedLotEntries.filter((x) => x.m).map((x) => ({ m: x.m, n: 1 })),
     ...(landmark?.w ? [{ m: landmark, n: 1 }] : []),
   ];
   let total = uses.reduce((s, u) => s + (u.m.result?.ok ? u.m.tris * u.n : 0), 0);
@@ -310,11 +388,16 @@ export function islandBlueprint(isl, { assets = [], store = null } = {}) {
   const asModel = (m) => {
     if (m.infraKind) return { id: m.id, name: m.name, w: m.w, d: m.d, h: m.h, infraKind: m.infraKind, isAi: false, triangles: 0 };
     const build = buildOf(m);
-    if (!build) return m.isAi ? { id: m.id, name: m.name, w: m.w, d: m.d, h: m.h, isAi: true, triangles: boxed.has(m) ? 12 : m.tris, loading: true } : null;
+    if (!build) {
+      return m.isAi
+        ? { id: m.id, name: m.name, w: m.w, d: m.d, h: m.h, isAi: true, triangles: boxed.has(m) ? 12 : m.tris, loading: true, ...(m.door ? { door: m.door } : {}) }
+        : null;
+    }
     return {
       id: m.id, name: m.name, build, w: m.w, d: m.d, h: m.h,
       isAi: !!m.isAi, triangles: m.isAi ? (boxed.has(m) ? 12 : m.tris) : 0,
       ...(m.builtin ? { builtin: m.builtin } : {}),
+      ...(m.door ? { door: m.door } : {}),
     };
   };
 
@@ -346,7 +429,31 @@ export function islandBlueprint(isl, { assets = [], store = null } = {}) {
   }
 
   const bp = {};
-  for (const k of ["plan", "fillers", "leisure"]) if (cur[k] && typeof cur[k] === "object") bp[k] = cur[k];
+  for (const k of ["plan", "fillers", "leisure", "terrain"]) if (cur[k] && typeof cur[k] === "object") bp[k] = cur[k];
+  if (typeof cur.qualityProfile === "string") bp.qualityProfile = cur.qualityProfile;
+  if (rawTemplate) {
+    const blocksOut = {};
+    for (const [bName, blk] of Object.entries(resolvedTemplateBlocks ?? {})) {
+      blocksOut[bName] = {
+        ...blk,
+        items: blk.items.map((it) => {
+          if (!it || typeof it !== "object" || !it._resolved) return it;
+          const { _resolved, ...rest } = it;
+          const rm = asModel(_resolved);
+          return rm ? { ...rest, resolvedModel: rm } : rest;
+        }),
+      };
+    }
+    bp.template = { ...rawTemplate, blocks: blocksOut };
+  }
+  if (resolvedLotEntries.length) {
+    const lotsOut = {};
+    for (const { lotKey, cfg, m } of resolvedLotEntries) {
+      const rm = m ? asModel(m) : null;
+      lotsOut[lotKey] = rm ? { ...cfg, resolvedModel: rm } : { ...cfg };
+    }
+    bp.lots = lotsOut;
+  }
   if (rawZones && zonePoolModels.size) {
     const zonesOut = {};
     for (const [z, cfg] of Object.entries(rawZones)) {
@@ -423,11 +530,19 @@ export function islandBlueprint(isl, { assets = [], store = null } = {}) {
   if (houses) {
     const h = asModel(houses);
     if (h) rep.houses = h;
+  } else if (housesPool) {
+    const arr = housesPool.map(asModel).filter(Boolean);
+    if (arr.length) rep.houses = arr;
   } else if (housesMap) {
     const hm = {};
-    for (const [fk, m] of housesMap) {
-      const r = asModel(m);
-      if (r) hm[fk] = r;
+    for (const [fk, val] of housesMap) {
+      if (Array.isArray(val)) {
+        const arr = val.map(asModel).filter(Boolean);
+        if (arr.length) hm[fk] = arr;
+      } else {
+        const r = asModel(val);
+        if (r) hm[fk] = r;
+      }
     }
     if (Object.keys(hm).length) rep.houses = hm;
   }

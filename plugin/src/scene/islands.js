@@ -15,8 +15,9 @@ import { ISLAND_R0, clampSize, cyberMaxFloors, housesOf, islandSize } from "../s
 import { plotKey } from "../shared/buildCost.js";
 import { defaultStyle, paletteOf, shapeOfStyle, snowyByDefault } from "../shared/styles.js";
 import {
-  MAX_AI_MODEL_TRIANGLES, RECIPE_ANCHOR_ATS, RECIPE_BUILTIN_VIGNETTES, RECIPE_FACES,
-  RECIPE_SKYLINE_CURVES, RECIPE_WORK_KINDS, RECIPE_ZONES, VIGNETTE_OFFSET_MM,
+  LAMP_STYLES, MAX_AI_MODEL_TRIANGLES, QUALITY_PROFILES, RECIPE_ANCHOR_ATS,
+  RECIPE_BUILTIN_VIGNETTES, RECIPE_FACES, RECIPE_SKYLINE_CURVES, RECIPE_WORK_KINDS,
+  RECIPE_ZONES, ROAD_MARKINGS, STYLE_GROUNDS, VIGNETTE_OFFSET_MM,
   pruneAiModelBudget,
 } from "../shared/recipe.js";
 import { BODY_R, makeScale } from "./scale.js";
@@ -87,12 +88,18 @@ export function islandSpec(isl, over = {}) {
   const maxFloor = look === "cyberpunk" ? cyberMaxFloors(size, level) : (level >= 6 ? 4 : 3);
   const floors = Array.from({ length: houses }, (_, i) => clamp((g?.houses?.[i]?.floors ?? 1) + lvShift, 1, maxFloor));
   const terrain = over.terrain ?? style?.terrain ?? "plain";
+  const groundOverride = typeof style?.ground === "string" && style.ground !== "auto" && STYLE_GROUNDS.includes(style.ground) ? style.ground : null;
+  const roadMarkings = typeof style?.roadMarkings === "string" && ROAD_MARKINGS.includes(style.roadMarkings) ? style.roadMarkings : "auto";
+  const lampStyle = typeof style?.lampStyle === "string" && LAMP_STYLES.includes(style.lampStyle) ? style.lampStyle : "auto";
+  const leisureStyle = typeof style?.leisureStyle === "string" && (style.leisureStyle === "auto" || style.leisureStyle === "none" || Object.hasOwn(LEISURE, style.leisureStyle))
+    ? style.leisureStyle : "auto";
   return {
     style, level, houses, floors, terrain, shape: shapeOfStyle(style),
     biome: style?.biome ?? (snowyByDefault(isl) ? "snow" : "meadow"),
     houseStyle: level <= 1 ? "tent" : look,
     // the style the homes are built in (a level-1 tent is pitched in it too)
     look,
+    groundOverride, roadMarkings, lampStyle, leisureStyle,
     extras: (style?.extras ?? []).slice(0, 6),
     specialty: g?.specialty ?? [],
     pal: style ? paletteOf(style) : paletteOf({ houseStyle: "cottage", palette: 0 }),
@@ -109,25 +116,38 @@ const HOUSE_FLOOR_KEY = /^([1-9]\+?|default)$/;
 /** A model of the player's own: { build(P, ctx), w, d, h }, model millimetres, front +Z; else null. */
 const userModel = (m) => (isObj(m) && typeof m.build === "function" && [m.w, m.d, m.h].every((v) => Number.isFinite(v) && v > 0) ? m : null);
 
+function pickHousePoolEntry(entry, variant = 0) {
+  if (entry == null) return null;
+  if (Array.isArray(entry)) {
+    const valid = entry.filter((x) => x != null);
+    if (!valid.length) return null;
+    const idx = Math.abs(Math.trunc(Number.isFinite(variant) ? variant : 0)) % valid.length;
+    return valid[idx];
+  }
+  return entry;
+}
+
 /**
- * Resolve a house replacement spec (single model/string OR per-floor map { "1", "2", "3+", "default" })
- * for a home of `floors` storeys. Returns the matched replacement or null (keep built-in style home/tent).
+ * Resolve a house replacement spec (single model/string, array pool, OR per-floor map
+ * { "1", "2", "3+", "default" } whose entries may be strings/models or arrays) for a home
+ * of `floors` storeys and deterministic `variant` index. Returns the matched replacement or null.
  */
-export function resolveHouseReplacement(housesSpec, floors = 1) {
+export function resolveHouseReplacement(housesSpec, floors = 1, variant = 0) {
   if (housesSpec == null) return null;
   if (typeof housesSpec === "string") return housesSpec;
+  if (Array.isArray(housesSpec)) return pickHousePoolEntry(housesSpec, variant);
   if (!isObj(housesSpec)) return null;
   if (userModel(housesSpec) || (typeof housesSpec.id === "string" && Number.isFinite(housesSpec.w))) {
     return housesSpec;
   }
   const f = Math.max(1, Math.floor(Number.isFinite(floors) ? floors : 1));
   const exact = String(f);
-  if (Object.hasOwn(housesSpec, exact) && housesSpec[exact] != null) return housesSpec[exact];
+  if (Object.hasOwn(housesSpec, exact) && housesSpec[exact] != null) return pickHousePoolEntry(housesSpec[exact], variant);
   for (let k = Math.min(9, f); k >= 1; k--) {
     const plusKey = `${k}+`;
-    if (Object.hasOwn(housesSpec, plusKey) && housesSpec[plusKey] != null) return housesSpec[plusKey];
+    if (Object.hasOwn(housesSpec, plusKey) && housesSpec[plusKey] != null) return pickHousePoolEntry(housesSpec[plusKey], variant);
   }
-  if (Object.hasOwn(housesSpec, "default") && housesSpec.default != null) return housesSpec.default;
+  if (Object.hasOwn(housesSpec, "default") && housesSpec.default != null) return pickHousePoolEntry(housesSpec.default, variant);
   return null;
 }
 /** The entries a list of ids names, in its order, unknown ids left out; null when none is left. */
@@ -408,16 +428,91 @@ export function readBlueprint(bp, extraLots = null, level = 6) {
       ...(stages ? [...stages.unlockedInfra] : []),
     ]);
   }
-  let housesRep = userModel(rep.houses);
+  const normHouseEntry = (val) => {
+    const one = userModel(val);
+    if (one) return one;
+    if (Array.isArray(val)) {
+      const arr = val.map(userModel).filter(Boolean);
+      return arr.length ? arr : null;
+    }
+    return null;
+  };
+  let housesRep = normHouseEntry(rep.houses);
   if (!housesRep && isObj(rep.houses)) {
     const hm = {};
     for (const [fk, spec] of Object.entries(rep.houses)) {
       if (!HOUSE_FLOOR_KEY.test(fk)) continue;
-      const m = userModel(spec);
-      if (m) hm[fk] = m;
+      const entry = normHouseEntry(spec);
+      if (entry) hm[fk] = entry;
     }
     if (Object.keys(hm).length) housesRep = hm;
   }
+  // ---- Data-driven custom block template (bp.template)
+  let template = null;
+  if (isObj(bp.template) && isObj(bp.template.skeleton) && Array.isArray(bp.template.skeleton.slots) && bp.template.skeleton.slots.length) {
+    const rawBlocks = isObj(bp.template.blocks) ? bp.template.blocks : {};
+    const blocksOut = {};
+    for (const [bName, blk] of Object.entries(rawBlocks)) {
+      if (!isObj(blk) || !Array.isArray(blk.items)) continue;
+      blocksOut[bName] = {
+        ...blk,
+        items: blk.items.map((it) => {
+          if (!isObj(it)) return it;
+          const mSpec = it.resolvedModel ?? (typeof it.model === "string" ? it.model : null);
+          const rm = mSpec ? resolveModel(mSpec) : null;
+          return rm ? { ...it, resolvedModel: rm } : it;
+        }),
+      };
+    }
+    template = {
+      ground: typeof bp.template.ground === "string" && STYLE_GROUNDS.includes(bp.template.ground) ? bp.template.ground : null,
+      skeleton: bp.template.skeleton,
+      blocks: blocksOut,
+    };
+  }
+  // ---- Per-lot overrides (bp.lots)
+  let lots = null;
+  if (isObj(bp.lots)) {
+    const lMap = new Map();
+    for (const [lotKey, cfg] of Object.entries(bp.lots)) {
+      if (!lotKey || !isObj(cfg)) continue;
+      const mSpec = cfg.resolvedModel ?? (typeof cfg.model === "string" ? cfg.model : null);
+      const m = mSpec ? resolveModel(mSpec) : null;
+      lMap.set(lotKey, {
+        model: m,
+        mergeWith: Array.isArray(cfg.mergeWith) ? cfg.mergeWith.filter((s) => typeof s === "string" && s).slice(0, 4) : [],
+        setback: Number.isFinite(cfg.setback) ? clamp(cfg.setback, 0, 40) : 0,
+        gap: Number.isFinite(cfg.gap) ? clamp(cfg.gap, 0, 30) : 0,
+        scale: Number.isFinite(cfg.scale) ? clamp(cfg.scale, 0.3, 2.0) : null,
+        yaw: Number.isFinite(cfg.yaw) ? cfg.yaw : null,
+        minLevel: Number.isFinite(cfg.minLevel) ? clamp(Math.round(cfg.minLevel), 1, 6) : 1,
+      });
+    }
+    if (lMap.size) lots = lMap;
+  }
+  // ---- In-island terrain overrides (bp.terrain)
+  let terrain = null;
+  if (isObj(bp.terrain)) {
+    const tOut = {};
+    if (Array.isArray(bp.terrain.roads) && bp.terrain.roads.length) {
+      tOut.roads = bp.terrain.roads.filter((r) => isObj(r) && Array.isArray(r.pts) && r.pts.length >= 2).slice(0, 16);
+    }
+    if (Array.isArray(bp.terrain.water) && bp.terrain.water.length) {
+      tOut.water = bp.terrain.water.filter((w) => isObj(w) && Array.isArray(w.pts) && w.pts.length >= 2).slice(0, 8);
+    }
+    if (isObj(bp.terrain.plaza)) tOut.plaza = bp.terrain.plaza;
+    if (isObj(bp.terrain.zoneGround)) {
+      const zg = {};
+      for (const [z, s] of Object.entries(bp.terrain.zoneGround)) {
+        if ((z === "all" || z === "default" || ZONE_SET.has(z)) && typeof s === "string" && s !== "auto" && STYLE_GROUNDS.includes(s)) {
+          zg[z] = s;
+        }
+      }
+      if (Object.keys(zg).length) tOut.zoneGround = zg;
+    }
+    if (Object.keys(tOut).length) terrain = tOut;
+  }
+  const qualityProfile = typeof bp.qualityProfile === "string" && QUALITY_PROFILES.includes(bp.qualityProfile) ? bp.qualityProfile : "default";
   return {
     kind: typeof plan.kind === "string" ? plan.kind : null,
     // (the island's silhouette, terrain.js SILHOUETTES, or an AI's own outline (normCustomShape);
@@ -430,6 +525,7 @@ export function readBlueprint(bp, extraLots = null, level = 6) {
     anchors: anchors.length ? anchors : null,
     stages,
     vignettes: vignettes.length ? vignettes : null,
+    template, lots, terrain, qualityProfile,
     fillerOnly: entriesOf(fl.only, fById), fillerExclude,
     fillerMax: Number.isFinite(fl.max) ? clamp(Math.floor(fl.max), 0, 40) : null,
     leisureOnly: entriesOf(le.only, lById), leisureExclude,
@@ -488,7 +584,8 @@ export function* layoutSteps(isl, opts = {}) {
       findRoute, walkGrid, spotProblem, addLeisureSpots,
     });
   }
-  const noInfra = (kind) => infraNone(spec.look, kind)
+  const noInfra = (kind) => (kind === "lamp" && spec.lampStyle === "none")
+    || infraNone(spec.look, kind)
     || (INFRA_KINDS.has(kind) && (
       (B?.stages?.allInfra?.has(kind) && !B.stages.unlockedInfra.has(kind))
       || B?.growth === "homes"
@@ -554,6 +651,203 @@ export function* layoutSteps(isl, opts = {}) {
   const workA = plan.workA;
   const yard = plan.yard;
   const pondClear = (x, z, m) => !shape.inPond(x, z, m);
+
+  // ---- Blueprint terrain overrides (roads, water + bridges, plaza, zoneGround)
+  const customWater = [];
+  const terrainBridgeNodes = [];
+  const zoneGroundPatches = [];
+  let terrainEffectiveGround = null;
+  const unitToWorld = (u, v, margin = 0.008) => {
+    const scaleR = shape.maxEdge * 0.90;
+    let x = clamp(Number.isFinite(u) ? u : 0, -0.95, 0.95) * scaleR;
+    let z = clamp(Number.isFinite(v) ? v : 0, -0.95, 0.95) * scaleR;
+    const a = Math.atan2(z, x), rho = Math.hypot(x, z), lim = Math.max(0.02, edge(a) - margin);
+    if (rho > lim && rho > 1e-6) { x *= lim / rho; z *= lim / rho; }
+    return [x, z];
+  };
+  const samplePoly = (pts, frac) => {
+    const segs = [];
+    let total = 0;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len > 1e-6) { segs.push({ ax, az, bx, bz, len, s0: total, s1: total + len }); total += len; }
+    }
+    if (!segs.length) return null;
+    const target = clamp(frac, 0, 1) * total;
+    const seg = segs.find((s) => target <= s.s1 + 1e-9) ?? segs[segs.length - 1];
+    const u = clamp((target - seg.s0) / seg.len, 0, 1);
+    return { x: seg.ax + (seg.bx - seg.ax) * u, z: seg.az + (seg.bz - seg.az) * u, tx: (seg.bx - seg.ax) / seg.len, tz: (seg.bz - seg.az) / seg.len };
+  };
+  if (B?.terrain) {
+    if (B.terrain.plaza) {
+      const tp = B.terrain.plaza;
+      const [px, pz] = unitToWorld(tp.x ?? 0, tp.z ?? 0, 0.05);
+      const pr = Number.isFinite(tp.r) && tp.r > 0
+        ? clamp(tp.r > 1 ? tp.r * 0.001 : tp.r * rN, S.plaza * 0.6, shape.maxEdge * 0.35)
+        : plan.plaza.r;
+      plan.plaza = { ...plan.plaza, x: px, z: pz, r: pr };
+    }
+    if (B.terrain.roads?.length) {
+      for (const rd of B.terrain.roads) {
+        const pts = rd.pts.map(([u, v]) => unitToWorld(u, v, 0.008));
+        const tier = rd.tier === "arterial" || rd.tier === "alley" ? rd.tier : "street";
+        const w = Number.isFinite(rd.w) && rd.w > 0
+          ? (rd.w > 1 ? rd.w * 0.001 : rd.w)
+          : (tier === "arterial" ? 0.048 : tier === "alley" ? 0.022 : 0.036);
+        const st = {
+          id: plan.streets.length, pts, w, F: w / 2 + 0.024,
+          kind: tier === "arterial" ? "main" : tier === "alley" ? "lane" : "street",
+          tier, main: true, customRoad: true,
+        };
+        plan.streets.push(st);
+        for (const l of plan.lots) {
+          if (!l || l.use === "extra") continue;
+          for (let i = 0; i + 1 < pts.length; i++) {
+            if (boxSegDist(l.B, pts[i], pts[i + 1]) < w / 2 + 0.002) {
+              l.use = "void"; l.pass1Void = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (B.terrain.water?.length) {
+      for (const wt of B.terrain.water) {
+        const cPts = wt.pts.map(([u, v]) => unitToWorld(u, v, 0.004));
+        const cw = Number.isFinite(wt.w) && wt.w > 0
+          ? (wt.w > 1 ? wt.w * 0.001 : Math.max(0.016, wt.w * rN))
+          : 0.038;
+        const bridges = [];
+        for (const rawBr of Array.isArray(wt.bridges) ? wt.bridges : []) {
+          const br = typeof rawBr === "number" && Number.isFinite(rawBr)
+            ? { t: rawBr }
+            : (isObj(rawBr) ? rawBr : null);
+          if (!br) continue;
+          let bx, bz, byaw;
+          if (Number.isFinite(br.t)) {
+            const sp = samplePoly(cPts, br.t);
+            if (!sp) continue;
+            bx = sp.x; bz = sp.z;
+            byaw = Number.isFinite(br.yaw) ? br.yaw : yawOf(sp.tx, sp.tz);
+          } else {
+            const bu = Array.isArray(br.at) ? br.at[0] : (br.x ?? 0);
+            const bv = Array.isArray(br.at) ? br.at[1] : (br.z ?? 0);
+            [bx, bz] = unitToWorld(bu, bv, 0.014);
+            byaw = Number.isFinite(br.yaw) ? br.yaw : 0;
+          }
+          const bw = Number.isFinite(br.w) && br.w > 0 ? (br.w > 1 ? br.w * 0.001 : br.w) : 0.028;
+          const blen = Number.isFinite(br.len) && br.len > 0 ? (br.len > 1 ? br.len * 0.001 : br.len) : cw * 1.45;
+          bridges.push({ x: bx, z: bz, yaw: byaw, w: bw, len: blen });
+          const rx = Math.cos(byaw), rz = -Math.sin(byaw);
+          terrainBridgeNodes.push([bx, bz], [bx + rx * (cw * 0.9), bz + rz * (cw * 0.9)], [bx - rx * (cw * 0.9), bz - rz * (cw * 0.9)]);
+        }
+        customWater.push({ kind: wt.kind ?? "river", pts: cPts, w: cw, bridges });
+        for (const l of plan.lots) {
+          if (!l || l.use === "extra") continue;
+          for (let i = 0; i + 1 < cPts.length; i++) {
+            if (boxSegDist(l.B, cPts[i], cPts[i + 1]) < cw * 0.5 + 0.004) {
+              l.use = "void"; l.pass1Void = true;
+              break;
+            }
+          }
+        }
+        for (let i = 0; i + 1 < cPts.length; i++) {
+          const [ax, az] = cPts[i], [bx, bz] = cPts[i + 1];
+          const len = Math.hypot(bx - ax, bz - az);
+          const n = Math.max(1, Math.ceil(len / Math.max(0.012, cw * 0.52)));
+          for (let k = 0; k <= n; k++) {
+            const px = ax + ((bx - ax) * k) / n, pz = az + ((bz - az) * k) / n;
+            if (Math.hypot(px, pz) < loopR + cw * 0.45 + BODY_R + 0.006) continue;
+            if (bridges.some((br) => Math.hypot(px - br.x, pz - br.z) < Math.max(br.w * 1.3, cw * 1.2))) continue;
+            obstacles.push({ kind: "canal", x: px, z: pz, rad: cw * 0.40 });
+          }
+        }
+      }
+    }
+    if (B.terrain.zoneGround) {
+      terrainEffectiveGround = B.terrain.zoneGround.all ?? B.terrain.zoneGround.default ?? null;
+      for (const l of plan.lots) {
+        if (!l || l.use === "extra" || !l.zone) continue;
+        const surf = B.terrain.zoneGround[l.zone];
+        if (surf) {
+          zoneGroundPatches.push({ kind: "rect", x: l.x, z: l.z, w: l.w + 0.016, d: l.d + 0.016, yaw: l.yaw, surface: surf, zone: l.zone, layer: 2 });
+        }
+      }
+    }
+  }
+
+  // ---- Per-lot overrides (blueprint.lots: mergeWith, setback, gap, model reservation)
+  if (B?.lots?.size) {
+    const lotByKey = new Map();
+    for (const l of plan.lots) {
+      if (!l) continue;
+      if (l.lotKey) lotByKey.set(l.lotKey, l);
+      if (l.id != null) lotByKey.set(String(l.id), l);
+    }
+    const boxCornersOf = (B0) => [
+      [B0.cx + B0.ux * B0.hu + B0.vx * B0.hv, B0.cz + B0.uz * B0.hu + B0.vz * B0.hv],
+      [B0.cx + B0.ux * B0.hu - B0.vx * B0.hv, B0.cz + B0.uz * B0.hu - B0.vz * B0.hv],
+      [B0.cx - B0.ux * B0.hu - B0.vx * B0.hv, B0.cz - B0.uz * B0.hu - B0.vz * B0.hv],
+      [B0.cx - B0.ux * B0.hu + B0.vx * B0.hv, B0.cz - B0.uz * B0.hu + B0.vz * B0.hv],
+    ];
+    for (const [key, cfg] of B.lots.entries()) {
+      const l = lotByKey.get(key);
+      if (!l || l.use === "extra" || l.mergedInto) continue;
+      if (cfg.mergeWith?.length) {
+        const absorbed = cfg.mergeWith
+          .map((nk) => lotByKey.get(nk))
+          .filter((nb) => nb && nb !== l && nb.use !== "extra" && !nb.mergedInto);
+        if (absorbed.length) {
+          const ux = l.fx, uz = l.fz;
+          const vx = -l.fz, vz = l.fx;
+          let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+          for (const item of [l, ...absorbed]) {
+            for (const [cx, cz] of boxCornersOf(item.B)) {
+              const dx = cx - l.x, dz = cz - l.z;
+              const pu = dx * ux + dz * uz;
+              const pv = dx * vx + dz * vz;
+              if (pu < minU) minU = pu; if (pu > maxU) maxU = pu;
+              if (pv < minV) minV = pv; if (pv > maxV) maxV = pv;
+            }
+          }
+          const cu = (minU + maxU) * 0.5, cv = (minV + maxV) * 0.5;
+          l.x = l.x + ux * cu + vx * cv;
+          l.z = l.z + uz * cu + vz * cv;
+          l.w = Math.max(0.012, maxV - minV);
+          l.d = Math.max(0.012, maxU - minU);
+          l.B = lotBox(l);
+          l.BY = lotBox(l, YARD);
+          l.lotMerged = true;
+          for (const nb of absorbed) {
+            nb.use = "void";
+            nb.pass1Void = true;
+            nb.mergedInto = l.lotKey ?? String(l.id);
+          }
+        }
+      }
+      if (cfg.setback > 0) {
+        const sb = cfg.setback * 0.001;
+        l.x -= l.fx * sb;
+        l.z -= l.fz * sb;
+        l.B = lotBox(l);
+        l.BY = lotBox(l, YARD);
+      }
+      if (cfg.gap > 0) {
+        const g2 = cfg.gap * 0.002;
+        l.w = Math.max(0.012, l.w - g2);
+        l.d = Math.max(0.012, l.d - g2);
+        l.B = lotBox(l);
+        l.BY = lotBox(l, YARD);
+      }
+      if (cfg.model) {
+        if (l.use === "home") l.use = null;
+        l.lotOverride = cfg;
+        l.lotOverrideReserved = true;
+        l.anchorReserved = true;
+      }
+    }
+  }
 
   // ---- homes on the plan's home lots, the best first (house i on the i-th); anchored at lot centre
   // so upgrading a home in place (tent -> 1F -> 4F) never drifts its (x, z) coordinates
@@ -728,11 +1022,11 @@ export function* layoutSteps(isl, opts = {}) {
       faceIn: yawOf(tx, tz), faceOut: yawOf(-tx, -tz),
     };
   });
-  // (a blueprint's own home: single model or per-floor map { "1", "2", "3+", "default" }, scaled down
-  // if needed to fit the home's footprint without upscaling small models; omitted floors keep built-in)
+  // (a blueprint's own home: single model, array pool, or per-floor map { "1", "2", "3+", "default" }
+  // whose values may be single models or arrays; scaled down to fit footprint without upscaling)
   if (B?.houses) {
     for (const h of houses) {
-      const m = resolveHouseReplacement(B.houses, h.floors);
+      const m = resolveHouseReplacement(B.houses, h.floors, h.i);
       if (!m) continue;
       const k = Math.min(1, fitK(m, h.w, h.d)), w = (m.w / 1000) * k, d = (m.d / 1000) * k, back = (h.d - d) / 2;
       h.custom = {
@@ -741,6 +1035,7 @@ export function* layoutSteps(isl, opts = {}) {
         rawW: m.w, rawD: m.d, rawH: m.h,
         x: h.x - Math.sin(h.yaw) * back, z: h.z - Math.cos(h.yaw) * back,
         isAi: !!m.isAi, triangles: Number.isFinite(m.triangles) ? m.triangles : 0,
+        ...(m.door && typeof m.door === "object" ? { door: m.door } : {}),
       };
     }
   }
@@ -986,6 +1281,7 @@ export function* layoutSteps(isl, opts = {}) {
             id: a.modelId, name: a.model.name ?? a.modelId, central: c.zone === "core" ? 1 : 0.6,
             landmark: a.at === "plaza.center" || !!a.fromLandmark,
             anchor: true, anchorAt: a.at, anchorRec: rec,
+            reason: `锚点:${a.at}`,
             isAi: !!a.model.isAi, triangles: a.model.triangles ?? 0,
             variant: hashString(`${spec.seed}:an:${ai}:${got - 1}`) & 0xffff,
             k: sz.k,
@@ -1630,8 +1926,9 @@ export function* layoutSteps(isl, opts = {}) {
       if (!gallery && wg && drawLevel >= wg.minLevel && shape.pond && shape.inPond(l.x, l.z, 0.1) && fits(wg, l)) { gallery = true; return { w: wg.w / 1000, d: wg.d / 1000, extra: { model: wg } }; }
       const m = draw(l, drawLevel);
       if (m) {
-        if (m.user || m.loading) return { w: Math.min(l.w, m.w / 1000), d: Math.min(l.d, m.d / 1000), extra: { model: null, user: m.user ?? m, fit: true } };
-        return { w: (m.model?.w ?? m.w) / 1000, d: (m.model?.d ?? m.d) / 1000, extra: { model: m.model ?? m } };
+        const fromZonePool = B?.zones?.[l?.zone ?? "commercial"]?.pool?.length ? (l?.zone ?? "commercial") : null;
+        if (m.user || m.loading) return { w: Math.min(l.w, m.w / 1000), d: Math.min(l.d, m.d / 1000), extra: { model: null, user: m.user ?? m, fit: true, ...(fromZonePool ? { fromZonePool } : {}) } };
+        return { w: (m.model?.w ?? m.w) / 1000, d: (m.model?.d ?? m.d) / 1000, extra: { model: m.model ?? m, ...(fromZonePool ? { fromZonePool } : {}) } };
       }
       // (the planner's lots are cut the same at every level, and most styles' buildings are a little bigger
       // than the small ones: the best-fitting one, scaled down to the lot, down to SCALE_MIN of its size)
@@ -1669,6 +1966,36 @@ export function* layoutSteps(isl, opts = {}) {
       const k = Math.min(1, fitK(lmModel, Math.max(plan.lotW * 1.35, 0.1), plan.lotD * 1.15));
       return { w: (lmModel.w / 1000) * k, d: (lmModel.d / 1000) * k, extra: { model: null, bpLandmark: true } };
     };
+    // Place per-lot overrides (blueprint.lots[lotKey].model) BEFORE generic fillSteps so they claim their exact lot.
+    for (const l of plan.lots) {
+      if (!l?.lotOverride?.model || l.mergedInto) continue;
+      const cfg = l.lotOverride;
+      if (level < cfg.minLevel) {
+        l.use = "void";
+        continue;
+      }
+      const m = cfg.model;
+      const yaw = cfg.yaw != null ? cfg.yaw : l.yaw;
+      const k = cfg.scale != null ? cfg.scale : Math.min(1, fitK(m, l.w, l.d));
+      const w = (m.w / 1000) * k, d = (m.d / 1000) * k, h = (m.h / 1000) * k;
+      const radialU = l.radialU ?? clamp(Math.hypot(l.x, l.z) / Math.max(0.1, shape.maxEdge), 0, 1);
+      const pk = plotKey("filler", spec.look, m.id ?? "custom", l.x, l.z, spec.seed);
+      l.use = "filler";
+      l.lotOverridePlaced = true;
+      const f = {
+        x: l.x, z: l.z, yaw, w, d, h, lot: l.id, lotKey: l.lotKey ?? String(l.id),
+        zone: l.zone ?? "commercial", radialU, skyline: 1,
+        plotKey: pk, model: m.model ?? null, id: m.id, name: m.name ?? m.id,
+        central: 1 - radialU, landmark: !!l.landmark,
+        isAi: !!m.isAi, triangles: Number.isFinite(m.triangles) ? m.triangles : 0,
+        rawW: m.w, rawD: m.d, rawH: m.h, k,
+        reason: l.lotMerged ? "lots合并" : "lots指定",
+        variant: hashString(`${spec.seed}:lot:${l.lotKey ?? l.id}`) & 0xffff,
+        ...(m.build ? { build: m.build } : {}),
+      };
+      fillers.push(f);
+      for (const c of rectCircles(f)) obstacles.push({ kind: "filler", filler: f, ...c });
+    }
     yield* plan.fillSteps({
       size, ok, max: cap - drawn,
       ...(cyberCityMode ? { skipLot: (l) => !!l.citySlot } : {}),
@@ -1692,7 +2019,7 @@ export function* layoutSteps(isl, opts = {}) {
       for (const l of plan.lots) if (l.bpLandmark && l !== lm && l.use === "filler") l.use = "void";
     }
     for (const l of plan.lots) {
-      if (l.use !== "filler" || l.spirePlaced) continue;
+      if (l.use !== "filler" || l.spirePlaced || l.lotOverridePlaced) continue;
       const model = l.model ?? null;
       const radialU = l.radialU ?? clamp(Math.hypot(l.x, l.z) / Math.max(0.1, shape.maxEdge), 0, 1);
       const central = 1 - radialU;
@@ -1751,6 +2078,7 @@ export function* layoutSteps(isl, opts = {}) {
         skyline: sky.targetScore, targetFloors: sky.targetFloors,
         plotKey: pk, model, id: model?.id ?? (typeof l.user?.id === "string" ? l.user.id : null), central, landmark: !!l.landmark,
         isAi, triangles,
+        reason: l.landmark ? "地标" : l.fromZonePool ? `模型池:${l.fromZonePool}` : "默认填充",
         ...(customName ? { name: customName } : {}),
         ...(rawW != null ? { rawW, rawD, rawH } : {}),
         variant: hashString(`${spec.seed}:${l.lotKey ?? l.id}`) & 0xffff,
@@ -2234,6 +2562,7 @@ export function* layoutSteps(isl, opts = {}) {
   // house, behind every station slot (a corner of the stroll loop a big home crowds is no place to
   // route through)
   const nodes = loop.filter(([x, z]) => clearOf(x, z, BODY_R * 0.95));
+  for (const bn of terrainBridgeNodes) if (free(bn[0], bn[1], 0.009) && pondClear(bn[0], bn[1], 0.009)) nodes.push(bn);
   for (const p of [...paths, ...spurs]) {
     for (let i = 0; i + 1 < p.length; i++) {
       const [ax, az] = p[i], [bx, bz] = p[i + 1];
@@ -2345,28 +2674,28 @@ export function* layoutSteps(isl, opts = {}) {
   }
   if (courts) ground.stone.length = padsFrom;
 
-  // ---- Enforce 60,000-triangle AI custom model budget across all island instances (drop farthest from center first).
+  // ---- Enforce AI custom model triangle budget (120k weighted / 180k raw; drop farthest from center first).
   const aiInstances = [];
   for (const f of fillers) {
-    if (f.isAi && f.triangles > 0) aiInstances.push({ kind: "filler", ref: f, id: f.id, x: f.x, z: f.z, triangles: f.triangles, isAi: true });
+    if (f.isAi && f.triangles > 0) aiInstances.push({ kind: "filler", ref: f, id: f.id, modelId: f.id, x: f.x, z: f.z, triangles: f.triangles, isAi: true });
   }
   for (const e of extraLots) {
-    if (e.isAi && e.triangles > 0) aiInstances.push({ kind: "extraLot", ref: e, id: e.id, x: e.x, z: e.z, triangles: e.triangles, isAi: true });
+    if (e.isAi && e.triangles > 0) aiInstances.push({ kind: "extraLot", ref: e, id: e.id, modelId: e.asset ?? e.id, x: e.x, z: e.z, triangles: e.triangles, isAi: true });
   }
   for (const h of houses) {
-    if (h.custom?.isAi && h.custom.triangles > 0) aiInstances.push({ kind: "house", ref: h, id: `house:${h.i}`, x: h.x, z: h.z, triangles: h.custom.triangles, isAi: true });
+    if (h.custom?.isAi && h.custom.triangles > 0) aiInstances.push({ kind: "house", ref: h, id: `house:${h.i}`, modelId: h.custom.id ?? "house", x: h.x, z: h.z, triangles: h.custom.triangles, isAi: true });
   }
   for (const p of props) {
-    if (p.custom?.isAi && p.custom.triangles > 0) aiInstances.push({ kind: "prop", ref: p, id: `infra:${p.kind}`, x: p.x, z: p.z, triangles: p.custom.triangles, isAi: true });
+    if (p.custom?.isAi && p.custom.triangles > 0) aiInstances.push({ kind: "prop", ref: p, id: `infra:${p.kind}`, modelId: p.custom.id ?? p.kind, x: p.x, z: p.z, triangles: p.custom.triangles, isAi: true });
   }
   for (const st of stations) {
-    if (st.custom?.isAi && st.custom.triangles > 0) aiInstances.push({ kind: "station", ref: st, id: `work:${st.kind}`, x: st.x, z: st.z, triangles: st.custom.triangles, isAi: true });
+    if (st.custom?.isAi && st.custom.triangles > 0) aiInstances.push({ kind: "station", ref: st, id: `work:${st.kind}`, modelId: st.custom.id ?? st.kind, x: st.x, z: st.z, triangles: st.custom.triangles, isAi: true });
   }
   for (const v of vignettes) {
     if (!v.custom) continue;
     for (const pt of v.parts ?? []) {
       if (pt.model?.isAi && pt.model.triangles > 0) {
-        aiInstances.push({ kind: "vignettePart", ref: pt, id: `vig:${v.id}:${pt.modelId}`, x: v.x, z: v.z, triangles: pt.model.triangles, isAi: true });
+        aiInstances.push({ kind: "vignettePart", ref: pt, id: `vig:${v.id}:${pt.modelId}`, modelId: pt.modelId, x: v.x, z: v.z, triangles: pt.model.triangles, isAi: true });
       }
     }
   }
@@ -2406,6 +2735,7 @@ export function* layoutSteps(isl, opts = {}) {
     warnings: aiBudgetDetail.warnings,
   };
 
+  const effectiveGroundOverride = spec.groundOverride ?? terrainEffectiveGround ?? null;
   const L = {
     kind: isl.kind, r: rN, rN, R, S, spec, level, shape, edge, inside, grassR: shape.maxEdge, groundY, dockA, workA, loopR, plazaR, cheerR,
     houses, cityTowers, trees, drifts: [], snowman: null, dock, pole, obstacles, nodes, props, mounds, paths: [...paths, ...spurs], ground, yard,
@@ -2417,6 +2747,8 @@ export function* layoutSteps(isl, opts = {}) {
     vignettes, zones: plan.zones, anchorSlots: plan.anchorSlots, anchorsByAt: plan.anchorsByAt,
     anchors: placedAnchors, aiBudget, warnings: aiBudget.warnings,
     rails: kept.filter((k) => k.kind === "rail").map((k) => k.pts),
+    customWater, zoneGroundPatches,
+    ...(effectiveGroundOverride ? { effectiveGround: effectiveGroundOverride } : {}),
   };
   // a tree, a prop or a building that closes the only way to the dock, a door or a work place is taken
   // away again
@@ -2622,8 +2954,9 @@ function rectCircles(f) {
  * those it leaves out; one that needs a pond (桥上看鱼 by the water) only where there is one.
  */
 function leisureList(spec, shape, B = null) {
-  if (B?.growth === "homes") return [];
-  let list = B?.growth === "preset" ? B.presetLeisure : (B?.leisureOnly ?? LEISURE[spec.look] ?? []);
+  if (B?.growth === "homes" || spec.leisureStyle === "none") return [];
+  const lookKey = spec.leisureStyle && spec.leisureStyle !== "auto" ? spec.leisureStyle : spec.look;
+  let list = B?.growth === "preset" ? B.presetLeisure : (B?.leisureOnly ?? LEISURE[lookKey] ?? []);
   if (B?.leisureExclude) list = list.filter((e) => !B.leisureExclude.has(e.id));
   return list.filter((e) => e.needs !== "pond" || shape?.pond);
 }

@@ -66,6 +66,17 @@ const DEFAULT = {
 
 // Industrial utilities are bolted to common concrete skids. The paired bars are painted on their outward faces.
 const concrete = 0x979ba2, steel = 0x58616a, darkSteel = 0x343e48, safety = 0xe5b746;
+
+/** Clean architectural dark-steel modern streetlamp (warm-white LED, no neon). */
+const modernLamp = builder((P, S) => {
+  const H = S.person * 1680;
+  P.cyl(2.2, 2.7, 2.2, 0, 1.1, 0, darkSteel, 8);
+  P.cyl(0.95, 1.35, H, 0, H / 2 + 1.4, 0, darkSteel, 8);
+  P.box(1.3, 1.1, 6.2, 0, H + 0.8, 2.4, steel);
+  P.box(3.4, 1.0, 5.2, 0, H + 0.5, 4.8, darkSteel);
+  P.light(2.6, 0.55, 4.0, 0, H - 0.15, 4.8, 0xfff1d6, 2);
+  return { light: [0, (H - 0.15) * 0.001, 0.0048] };
+});
 function stripes(P, x, y, z, w, h, n = 5) {
   P.box(w, h, .8, x, y, z, darkSteel);
   for (let i = 0; i < n; i++) P.box(w / (n * 1.95), h * .94, .30, x + w * ((i + .5) / n - .5), y, z + .51, safety, { rz: -.26 });
@@ -272,5 +283,6 @@ export function infraNone(look, kind) {
 
 /** The builder of `kind` in style `look` (falls back to the default). */
 export function infraFor(look, kind) {
+  if (kind === "lamp" && look === "modern") return modernLamp;
   return INFRA[look]?.[kind] ?? DEFAULT[kind] ?? null;
 }

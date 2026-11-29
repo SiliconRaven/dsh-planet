@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssetHost, inspectBlocks } from "../lib/host-assets.js";
 import { assetReferences, createAssetUsageLookup, usesAsset } from "../lib/host-asset-usage.js";
-import { createBlueprintHost, normalizeCatalog, registerBlueprintTools, validateBlueprint } from "../lib/host-blueprints.js";
+import {
+  LAMP_STYLES, MAX_AI_MODEL_TRIANGLES, MAX_AI_RAW_TRIANGLES, QUALITY_PROFILES,
+  ROAD_MARKINGS, STYLE_GROUNDS, createBlueprintHost, guideTopic, hasRecipeFields,
+  normalizeCatalog, pruneAiModelBudget, registerBlueprintTools, validateBlueprint,
+} from "../lib/host-blueprints.js";
 import { createDraftHost } from "../lib/host-drafts.js";
 import { createPresetHost } from "../lib/host-presets.js";
 import { registerIslandTools } from "../lib/host-island-tools.js";
@@ -697,8 +701,9 @@ test("replace.houses supports per-floor asset map validation, stored round-trip,
     [{ "2-": h1 }, /不是合法的楼层键/],
     [{ other: h1 }, /不是合法的楼层键/],
     [{ "2": "asset-99999999-9999-4999-8999-999999999999" }, /找不到资产/],
-    [{ "2": 123 }, /合法的资产 ID/],
-    [[h1], /资产 ID 字符串，或楼层映射对象/],
+    [{ "2": 123 }, /资产 ID 字符串/],
+    [[], /至少需要包含 1 个资产 ID/],
+    [123, /资产 ID 字符串/],
   ]) {
     const res = validateBlueprint("ws:test-city", { v: 2, replace: { houses: housesSpec } }, sampleCatalog, assets.ids());
     assert.equal(res.ok, false, `expected invalid replace.houses: ${JSON.stringify(housesSpec)}`);
@@ -721,4 +726,393 @@ test("replace.houses supports per-floor asset map validation, stored round-trip,
     assert.equal(del.ok, false, `expected ${id} to be in_use`);
     assert.equal(del.code, "in_use");
   }
+});
+
+test("Track C schema validates template, lots, terrain, decoupled style, and qualityProfile + tracks asset usage", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "planet-track-c-schema-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let usage = () => [];
+  const storeDir = join(dir, "store");
+  const assets = createAssetHost(storeDir, {
+    usedBy: (id) => usage(id),
+    withReferenceLock: (task) => presets.withReferenceLock(() => drafts.withReferenceLock(() => blueprints.withReferenceLock(task))),
+  });
+  const blueprints = createBlueprintHost(storeDir, { assetIds: assets.ids, blockedIds: assets.blockedIds });
+  const drafts = createDraftHost(storeDir, blueprints, { assets, usedBy: (id) => usage(id) });
+  const presets = createPresetHost(storeDir, blueprints);
+  usage = createAssetUsageLookup(blueprints, drafts, presets);
+
+  const importBox = async (name) => {
+    const file = join(dir, `${name}.json`);
+    await writeFile(file, JSON.stringify({ parts: [{ shape: "box", size: [40, 80, 40], pos: [0, 40, 0] }] }));
+    const res = await assets.import(file, name, "agent:architect");
+    assert.ok(res.ok, JSON.stringify(res));
+    return res.asset.id;
+  };
+  const tplAsset = await importBox("bund-bank");
+  const lotAsset = await importBox("lujiazui-spire");
+  const privAsset = await importBox("private-tower");
+  assert.ok((await assets.setAi(privAsset, false)).ok);
+
+  assert.ok(STYLE_GROUNDS.includes("asphalt") && ROAD_MARKINGS.includes("dashed"));
+  assert.ok(LAMP_STYLES.includes("modern") && QUALITY_PROFILES.includes("denseCity"));
+
+  const fullBp = {
+    v: 2,
+    style: {
+      houseStyle: "cyberpunk",
+      biome: "city",
+      ground: "asphalt",
+      roadMarkings: "dashed",
+      lampStyle: "modern",
+      leisureStyle: "none",
+    },
+    qualityProfile: "denseCity",
+    template: {
+      ground: "asphalt",
+      skeleton: {
+        plaza: { x: 0.25, z: 0, r: 0.14 },
+        roads: [{ tier: "arterial", w: 30, pts: [[-0.85, 0], [0.85, 0]] }],
+        canal: { kind: "river", w: 48, pts: [[0, -0.9], [0, 0.9]], bridges: [0.35, { t: 0.7, w: 20 }] },
+        slots: [
+          { id: "bund_1", zone: "waterfront", x: -0.35, z: -0.2, w: 110, d: 70, yaw: 1.57, template: "bund_block", role: "riverfront" },
+        ],
+      },
+      blocks: {
+        bund_block: {
+          ground: "flagstone",
+          items: [
+            { kind: "model", model: tplAsset, dx: 0, dz: 0, minLevel: 2, scale: 1 },
+            { kind: "home", dx: -30, dz: 10 },
+            { kind: "tree", dx: 25, dz: 12 },
+          ],
+        },
+      },
+    },
+    lots: {
+      "lot:core:0": { model: lotAsset, mergeWith: ["lot:core:1"], setback: 8, gap: 4, scale: 1.1, yaw: 0.5, minLevel: 3 },
+    },
+    terrain: {
+      roads: [{ tier: "main", w: 28, pts: [[-0.8, 0.2], [0.8, 0.2]] }],
+      water: [{ kind: "canal", w: 36, pts: [[-0.1, -0.8], [0.1, 0.8]], bridges: [0.5] }],
+      plaza: { x: 0.1, z: -0.1, r: 0.12 },
+      zoneGround: { core: "concrete", waterfront: "flagstone", all: "asphalt" },
+    },
+  };
+
+  assert.equal(hasRecipeFields({ v: 2, template: fullBp.template }), true);
+  assert.equal(hasRecipeFields({ v: 2, lots: fullBp.lots }), true);
+  assert.equal(hasRecipeFields({ v: 2, terrain: fullBp.terrain }), true);
+  assert.equal(hasRecipeFields({ v: 2, qualityProfile: "denseCity" }), true);
+  assert.equal(hasRecipeFields({ v: 2, style: { ground: "asphalt" } }), true);
+
+  const ok = validateBlueprint("ws:test-city", fullBp, sampleCatalog, assets.ids());
+  assert.equal(ok.ok, true, ok.errors.join("\n"));
+  assert.deepEqual(ok.normalized, fullBp);
+
+  // Stored reload round-trips identically
+  const stored = validateBlueprint("ws:test-city", ok.normalized, null, null, { stored: true });
+  assert.equal(stored.ok, true, stored.errors.join("\n"));
+  assert.deepEqual(stored.normalized, ok.normalized);
+
+  // assetReferences & in-use delete protection cover both template.blocks[*].items[*].model and lots[*].model
+  const refs = [...assetReferences(ok.normalized)];
+  assert.ok(refs.includes(tplAsset) && refs.includes(lotAsset));
+  assert.equal(usesAsset(ok.normalized, tplAsset), true);
+  assert.equal(usesAsset(ok.normalized, lotAsset), true);
+
+  // Save draft -> reload from disk (DRAFT_FIELDS includes template/lots/terrain/qualityProfile) -> delete blocked
+  const saved = await drafts.put("ws:test-city", fullBp, { by: "agent:architect" });
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  assert.ok(saved.changed.includes("template") && saved.changed.includes("lots") && saved.changed.includes("terrain") && saved.changed.includes("qualityProfile"));
+  const reopenedDrafts = createDraftHost(storeDir, blueprints);
+  assert.deepEqual(reopenedDrafts.status("ws:test-city").draft.blueprint, fullBp);
+  for (const id of [tplAsset, lotAsset]) {
+    const del = await assets.remove(id, { force: false });
+    assert.equal(del.ok, false);
+    assert.equal(del.code, "in_use");
+  }
+
+  // ai:false asset blocked in template and lots
+  const deniedTpl = await drafts.put("ws:test-city", {
+    v: 2,
+    template: {
+      skeleton: { slots: [{ x: 0, z: 0, w: 60, d: 60, template: "b1" }] },
+      blocks: { b1: { items: [{ kind: "model", model: privAsset }] } },
+    },
+  }, { by: "agent:architect" });
+  assert.equal(deniedTpl.ok, false);
+  assert.match(deniedTpl.errors[0], /没允许 AI 用/);
+
+  const deniedLot = await drafts.put("ws:test-city", {
+    v: 2,
+    lots: { "lot:core:0": { model: privAsset } },
+  }, { by: "agent:architect" });
+  assert.equal(deniedLot.ok, false);
+  assert.match(deniedLot.errors[0], /没允许 AI 用/);
+
+  // Invalid Track C payloads fail with crisp Chinese errors
+  for (const [badBp, pattern] of [
+    [{ v: 2, qualityProfile: "megaCity" }, /质检档位/],
+    [{ v: 2, style: { ground: "lava" } }, /地面材质/],
+    [{ v: 2, style: { roadMarkings: "rainbow" } }, /道路标线样式/],
+    [{ v: 2, style: { lampStyle: "laser" } }, /路灯样式/],
+    [{ v: 2, style: { leisureStyle: "nonexistent" } }, /休闲设施风格/],
+    [{ v: 2, lots: { "lot:0": { setback: 45 } } }, /超出范围/],
+    [{ v: 2, lots: { "lot:0": { gap: 35 } } }, /超出范围/],
+    [{ v: 2, lots: { "lot:0": { scale: 2.5 } } }, /超出范围/],
+    [{ v: 2, lots: { "lot:0": { mergeWith: ["a", "b", "c", "d", "e"] } } }, /at most 4/],
+    [{ v: 2, terrain: { roads: [{ pts: [[0, 0]] }] } }, /至少需要包含 2 个坐标点/],
+    [{ v: 2, terrain: { roads: [{ pts: [[2, 0], [0, 0]] }] } }, /超出范围/],
+    [{ v: 2, terrain: { zoneGround: { mars: "asphalt" } } }, /地面分区键/],
+    [{ v: 2, template: { skeleton: { slots: [] }, blocks: { b1: { items: [] } } } }, /至少需要包含 1 个槽位/],
+    [{ v: 2, template: { skeleton: { slots: [{ x: 0, z: 0, w: 60, d: 60, template: "missing_block" }] }, blocks: { b1: { items: [] } } } }, /未定义的街区模板/],
+    [{ v: 2, template: { skeleton: { slots: [{ x: 0, z: 0, w: 60, d: 60, template: "b1" }] }, blocks: { b1: { items: [{ kind: "model" }] } } } }, /必须填写 model/],
+  ]) {
+    const res = validateBlueprint("ws:test-city", badBp, sampleCatalog, assets.ids());
+    assert.equal(res.ok, false, `expected invalid: ${JSON.stringify(badBp)}`);
+    assert.match(res.errors.join("\n"), pattern, `expected ${pattern}, got: ${res.errors.join("; ")}`);
+  }
+});
+
+test("planet_island_apply dryRun bypasses quota without saving draft and formats two-tier errors/warnings + mapDiff", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "planet-dryrun-diff-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const blueprints = createBlueprintHost(dir);
+  let qualityMode = "warn-only";
+  const inspectQuality = async () => (qualityMode === "warn-only"
+    ? {
+      pass: true,
+      errors: [],
+      warnings: ["6 级：最高自制楼 320mm 超过岛半径 200mm 的 1.35 倍"],
+      problems: [],
+      levels: [{ level: 6, pass: true }],
+      modelSummary: [{ id: "asset-spire", name: "高塔", count: 1, scaleMin: 0.9, scaleMax: 0.9, finalW: 50, finalD: 50, finalH: 320 }],
+    }
+    : {
+      pass: false,
+      errors: ["6 级：1 栋楼压在路上"],
+      warnings: ["6 级：建筑间距偏小"],
+      problems: ["6 级：1 栋楼压在路上"],
+      levels: [{ level: 6, pass: false }],
+    });
+  const inspectDiff = async (_key, prev, next) => ({
+    added: ["lot:core:0"],
+    removed: [],
+    moved: [],
+    changed: [],
+    summary: `新增 1 栋（${prev ? "更新" : "初稿"} → ${next.qualityProfile ?? "default"}）`,
+  });
+  const drafts = createDraftHost(dir, blueprints, { inspectQuality, inspectDiff });
+  const tools = new Map();
+  registerBlueprintTools(
+    { inject: (_deps, cb) => cb({ tools: { register: (d) => tools.set(d.name, d) } }) },
+    blueprints,
+    { drafts },
+  );
+  const exec = { agent: { session: { id: "dryrun-sess" } } };
+  const apply = (args) => tools.get("planet_island_apply").execute({ key: "ws:test-city", ...args }, exec);
+
+  // 35 consecutive dryRun calls never hit the 30/min write limit and never create a draft
+  let lastDry;
+  for (let i = 0; i < 35; i++) {
+    lastDry = await apply({ blueprint: { v: 2, qualityProfile: "denseCity" }, dryRun: true });
+    assert.equal(lastDry.ok, true, JSON.stringify(lastDry));
+    assert.equal(lastDry.dryRun, true);
+  }
+  assert.equal(drafts.status("ws:test-city").draft, null, "dryRun must not mutate drafts");
+  assert.equal(lastDry.quality.pass, true);
+  assert.deepEqual(lastDry.quality.errors, []);
+  assert.equal(lastDry.quality.warnings.length, 1);
+  assert.match(lastDry.message, /试跑预览（dryRun/);
+  assert.match(lastDry.message, /通过；软性提醒（warnings/);
+  assert.match(lastDry.message, /布局变更（mapDiff）：新增 1 栋/);
+
+  // Real apply saves draft, shows hard errors + soft warnings clearly separated, and includes mapDiff
+  qualityMode = "hard-error";
+  const saved = await apply({ blueprint: { v: 2, qualityProfile: "default" }, note: "正式写入" });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.step, 1);
+  assert.equal(saved.dryRun, undefined);
+  assert.ok(drafts.status("ws:test-city").draft, "real apply saves draft");
+  assert.match(saved.message, /硬性错误（errors）：6 级：1 栋楼压在路上/);
+  assert.match(saved.message, /软性提醒（warnings）：6 级：建筑间距偏小/);
+  assert.match(saved.message, /布局变更（mapDiff）：新增 1 栋/);
+});
+
+test("replace.houses array pools, template.skeleton.surfaces, 120k repeat-weighted budget, and planet_guide expert topic", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "planet-polish-pass-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let usage = () => [];
+  const storeDir = join(dir, "store");
+  const assets = createAssetHost(storeDir, {
+    usedBy: (id) => usage(id),
+    withReferenceLock: (task) => presets.withReferenceLock(() => drafts.withReferenceLock(() => blueprints.withReferenceLock(task))),
+  });
+  const blueprints = createBlueprintHost(storeDir, { assetIds: assets.ids, blockedIds: assets.blockedIds });
+  const drafts = createDraftHost(storeDir, blueprints, { assets, usedBy: (id) => usage(id) });
+  const presets = createPresetHost(storeDir, blueprints);
+  usage = createAssetUsageLookup(blueprints, drafts, presets);
+
+  const importBox = async (name) => {
+    const file = join(dir, `${name}.json`);
+    await writeFile(file, JSON.stringify({ parts: [{ shape: "box", size: [30, 50, 30], pos: [0, 25, 0] }] }));
+    const res = await assets.import(file, name, "agent:builder");
+    assert.ok(res.ok, JSON.stringify(res));
+    return res.asset.id;
+  };
+  const a = await importBox("house-a");
+  const b = await importBox("house-b");
+  const c = await importBox("house-c");
+  const priv = await importBox("house-priv");
+  assert.ok((await assets.setAi(priv, false)).ok);
+
+  // 1. Top-level array pool and per-floor array pool in replace.houses
+  const topPoolBp = { v: 2, replace: { houses: [a, b] } };
+  const topOk = validateBlueprint("ws:test-city", topPoolBp, sampleCatalog, assets.ids());
+  assert.equal(topOk.ok, true, topOk.errors.join("\n"));
+  assert.deepEqual(topOk.normalized, topPoolBp);
+  assert.equal(validateBlueprint("ws:test-city", topOk.normalized, null, null, { stored: true }).ok, true);
+  assert.equal(usesAsset(topOk.normalized, a), true);
+  assert.equal(usesAsset(topOk.normalized, b), true);
+
+  const floorPoolBp = { v: 2, replace: { houses: { "1": [a, b], "2": c, "3+": [b, c] } } };
+  const floorOk = validateBlueprint("ws:test-city", floorPoolBp, sampleCatalog, assets.ids());
+  assert.equal(floorOk.ok, true, floorOk.errors.join("\n"));
+  assert.deepEqual(floorOk.normalized, floorPoolBp);
+  assert.equal(validateBlueprint("ws:test-city", floorOk.normalized, null, null, { stored: true }).ok, true);
+  for (const id of [a, b, c]) assert.equal(usesAsset(floorOk.normalized, id), true);
+
+  // Draft with floor pool blocks deletion of every pooled asset & blocks ai:false in array pools
+  assert.equal((await drafts.put("ws:test-city", { v: 2, replace: { houses: [a, priv] } }, { by: "agent:builder" })).ok, false);
+  assert.equal((await drafts.put("ws:test-city", floorPoolBp, { by: "agent:builder" })).ok, true);
+  for (const id of [a, b, c]) {
+    const del = await assets.remove(id, { force: false });
+    assert.equal(del.ok, false);
+    assert.equal(del.code, "in_use");
+  }
+  // >8 items in house pool rejected
+  const tooMany = validateBlueprint("ws:test-city", { v: 2, replace: { houses: Array(9).fill(a) } }, sampleCatalog, assets.ids());
+  assert.equal(tooMany.ok, false);
+  assert.match(tooMany.errors.join("\n"), /at most 8/);
+
+  // 2. template.skeleton.surfaces validation & stored round-trip
+  const surfBp = {
+    v: 2,
+    template: {
+      ground: "asphalt",
+      skeleton: {
+        surfaces: [
+          { kind: "rect", surface: "flagstone", layer: 2, x: -0.25, z: 0, w: 0.3, d: 1.2, yaw: 0 },
+          { kind: "circle", surface: "cobble", layer: 3, x: 0.2, z: 0.1, r: 0.16 },
+          { kind: "poly", surface: "concrete", layer: 1, pts: [[0, 0], [0.4, 0], [0.4, 0.4]] },
+        ],
+        slots: [{ id: "s1", x: 0, z: 0, w: 80, d: 80, template: "b1" }],
+      },
+      blocks: { b1: { items: [{ kind: "home" }] } },
+    },
+  };
+  const surfOk = validateBlueprint("ws:test-city", surfBp, sampleCatalog, assets.ids());
+  assert.equal(surfOk.ok, true, surfOk.errors.join("\n"));
+  assert.deepEqual(surfOk.normalized, surfBp);
+  assert.equal(validateBlueprint("ws:test-city", surfOk.normalized, null, null, { stored: true }).ok, true);
+
+  for (const [badSurface, pattern] of [
+    [{ kind: "triangle", surface: "cobble" }, /地面补丁形状/],
+    [{ kind: "rect", surface: "lava", w: 0.2, d: 0.2 }, /地面材质/],
+    [{ kind: "rect", surface: "cobble", layer: 5, w: 0.2, d: 0.2 }, /超出范围/],
+    [{ kind: "rect", surface: "cobble" }, /必须填写 w 和 d/],
+    [{ kind: "circle", surface: "cobble" }, /必须填写半径 r/],
+    [{ kind: "poly", surface: "cobble", pts: [[0, 0], [0.2, 0]] }, /至少需要 3 个顶点/],
+  ]) {
+    const res = validateBlueprint("ws:test-city", {
+      v: 2,
+      template: {
+        skeleton: { surfaces: [badSurface], slots: [{ x: 0, z: 0, w: 60, d: 60, template: "b1" }] },
+        blocks: { b1: { items: [{ kind: "home" }] } },
+      },
+    }, sampleCatalog, assets.ids());
+    assert.equal(res.ok, false, `expected invalid surface: ${JSON.stringify(badSurface)}`);
+    assert.match(res.errors.join("\n"), pattern);
+  }
+
+  // 3. 120k repeat-weighted budget & 180k raw ceiling
+  assert.equal(MAX_AI_MODEL_TRIANGLES, 120_000);
+  assert.equal(MAX_AI_RAW_TRIANGLES, 180_000);
+  // 5 copies of a 30k model: raw=150k (<= 180k), weighted=30k + 4*15k = 90k (<= 120k) -> all kept!
+  const repeatedOk = pruneAiModelBudget(Array.from({ length: 5 }, (_, i) => ({
+    id: `m-${i}`, modelId: "tower-a", x: i * 0.05, z: 0, triangles: 30_000, isAi: true,
+  })));
+  assert.equal(repeatedOk.dropped.length, 0);
+  assert.equal(repeatedOk.totalTriangles, 90_000);
+  assert.equal(repeatedOk.rawTriangles, 150_000);
+
+  // 5 copies of a 40k model: weighted=40k + 4*20k = 120k (<= 120k) BUT raw=200k (> 180k) -> farthest dropped!
+  const rawCapped = pruneAiModelBudget(Array.from({ length: 5 }, (_, i) => ({
+    id: `h-${i}`, modelId: "heavy-a", x: i * 0.05, z: 0, triangles: 40_000, isAi: true,
+  })));
+  assert.equal(rawCapped.dropped.length, 1);
+  assert.equal(rawCapped.dropped[0].id, "h-4");
+  assert.equal(rawCapped.rawTriangles, 160_000);
+  assert.equal(rawCapped.totalTriangles, 100_000);
+
+  // 4. planet_guide lists and serves the new "expert" topic
+  const list = guideTopic();
+  assert.ok(list.topics.some((item) => item.topic === "expert"), "planet_guide() lists expert topic");
+  const expert = guideTopic("expert");
+  assert.equal(expert.topic, "expert");
+  assert.match(expert.text, /blueprint\.template/);
+  assert.match(expert.text, /skeleton\.surfaces/);
+  assert.match(expert.text, /blueprint\.lots/);
+  assert.match(expert.text, /extrude/);
+});
+
+test("planet_asset_import compiles Parametric Building Kit (kind='building') with swinging door metadata and zero geometry warnings", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "planet-parametric-import-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const storeDir = join(dir, "store");
+  const assets = createAssetHost(storeDir);
+  const blueprints = createBlueprintHost(storeDir, { assetIds: assets.ids, blockedIds: assets.blockedIds });
+  const tools = new Map();
+  registerBlueprintTools(
+    { inject: (_deps, cb) => cb({ tools: { register: (d) => tools.set(d.name, d) } }) },
+    blueprints,
+    { assets },
+  );
+
+  const specPath = join(dir, "haipai-shikumen.json");
+  await writeFile(specPath, JSON.stringify({
+    kind: "building",
+    floors: 3,
+    bays: 2,
+    footprint: [70, 50],
+    facade: "brick",
+    bands: "red",
+    door: "stone-arch",
+    windows: "framed",
+    roof: "gable",
+    dormer: true,
+    palette: "haipai",
+    seed: 1,
+  }));
+
+  const imported = await tools.get("planet_asset_import").execute(
+    { path: specPath, name: "海派石库门" },
+    { agent: { session: { id: "kit-sess" } } },
+  );
+  assert.equal(imported.ok, true, JSON.stringify(imported));
+  assert.equal(imported.asset.type, "blocks");
+  assert.deepEqual(imported.warnings, []);
+  assert.equal(imported.bounds.min[1], 0);
+  assert.ok(imported.asset.door, "parametric building persists swinging door metadata on asset");
+  assert.ok(imported.asset.door.h >= 42 && imported.asset.door.w >= 22, `door must be human-scale: ${JSON.stringify(imported.asset.door)}`);
+  assert.equal(imported.asset.door.arch, true);
+  assert.match(imported.hint, /planet_asset_view/);
+
+  // Stored model JSON is expanded standard blocks with parts, door, and lines: true
+  const { bytes } = await assets.readModel(imported.asset.id);
+  const storedModel = JSON.parse(bytes.toString("utf8"));
+  assert.ok(Array.isArray(storedModel.parts) && storedModel.parts.length >= 15);
+  assert.equal(storedModel.lines, true);
+  assert.ok(storedModel.door && storedModel.door.h >= 42);
 });

@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.2.0
+
+- **参数化建筑套件（`kind: "building"`）**：声明式一键生成贴地、带可开合真门扇、夜亮窗与描边的建筑（9 套建筑配色、8 种屋顶、6 种立面/门型/窗型、老虎窗/雨棚/裙楼、种子变体批量建住宅池，并可混入自定义积木 `parts`）。
+- **两层 AI 建岛能力（默认层 + `expert` 专家层）**：
+  - 默认层直接开放地面与风格解耦（`style.ground` / `roadMarkings` / `lampStyle: "modern"` / `leisureStyle`、`terrain.zoneGround`）、住宅模型池与每栋微调色差、无扣额 `dryRun: true` 试算、步间 `mapDiff`、地块选型原因与更高配额（30 次/分草稿、15 次/分截图）；
+  - `planet_guide({ topic: "expert" })` 开放数据化街区模板（含骨架、运河桥梁与分层地面 `surfaces`）、单地块级控制 `lots`（指定模型/合并地块/退线/间距）、岛内地形 `terrain`（自画道路/河道桥梁/广场）。
+- **更多积木形状与预算**：新增 `wedge`、`gable`、`arch`、`extrude`（2D 多边形拉伸），合并色组升至 24 组，支持可选折线描边 `lines: true` 与真门扇 `door`，全岛 AI 三角形预算升至 12 万（重复实例按 50% 计权）。
+- **两级质检**：拆分为硬错误 `errors` 与软提醒 `warnings`，支持 `qualityProfile: "denseCity"` 放宽超高/高密度城市告警。
+- **跨平台 CI 修复**：修复原生 Linux 环境下 `lib/index.js` WSL 警告误报与 `growth-settings.test.js` 路径测试，确保 GitHub Actions 自动发版通过。
+
 ## 0.1.1
 
 - **修复自制模型漂浮与描边分离**：修复重复摆放的自制模型（`replace.houses`、`replace.infra`、分区模型池）因 Three.js `BufferGeometry.clone()` 在多个实例间共享 `userData.anchor` 而出现漂浮、歪斜及与深色描边错位的问题。

@@ -1,8 +1,55 @@
 # 做模型
 
-代码：导入校验 `lib/host-assets.js`、`lib/host-glb.js`；场景里怎么画 `src/scene/customAssets.js`、
+代码：参数化建筑套件 `src/shared/parametricBuilding.js` / `lib/host-parametric.js`；导入校验 `lib/host-assets.js`、`lib/host-glb.js`；场景里怎么画 `src/scene/customAssets.js`、
 `src/scene/blueprint.js`；比例表 `src/scene/scale.js`；内置套件 `src/scene/medieval-kit.js`、
 `outpost-kit.js`、`steam-kit.js`。
+
+## 推荐首选：参数化建筑套件（`kind: "building"`）
+
+造住宅、商铺、写字楼、外滩洋楼或地标裙房时，**优先直接写参数化建筑 JSON**（同样用 `planet_asset_import` 导入，宿主会自动编译为标准积木模型），不用从零手算几十块砖的坐标：
+
+```json
+{
+  "kind": "building",
+  "floors": 3,
+  "bays": 2,
+  "footprint": [70, 50],
+  "facade": "brick",
+  "bands": "red",
+  "door": "stone-arch",
+  "windows": "framed",
+  "roof": "gable",
+  "dormer": true,
+  "awning": false,
+  "podium": false,
+  "palette": "haipai",
+  "seed": 1,
+  "parts": []
+}
+```
+
+### 两个超能力
+
+1. **零几何翻车保证**：自动贴地（`minY = 0`）、居中（正面 `+Z`）、所有檐口/线脚/窗框/阳台与墙体紧密相连（0 悬空警告）、自动带 **≥ 45 mm 人尺度可开合真门**（`door` 元数据）、四面夜景亮窗（`mat: "window"`）与清晰建筑折角描边（`lines: true`）。
+2. **成套住宅群 + 自由混搭**：只改 `seed: 1, 2, 3, 4` 就能快速产出同一风格但细节/亮灯/明暗微调各异的 3–4 栋楼，直接放进 `replace.houses` 数组池（`["asset-a", "asset-b", "asset-c"]`）；也可以在 `parts: [...]` 里**直接叠加手写积木块**（例如顶层圆顶、招牌、钟楼尖顶），省去 90% 重复墙体工作！
+
+### 完整字段与枚举
+
+| 字段 | 可选值 / 范围 | 说明 |
+| --- | --- | --- |
+| `kind` | `"building"`（必填） | 启用参数化建筑编译器 |
+| `floors` | 整数 1–12 | 层数（每层按小人尺度自动计算） |
+| `bays` | 整数 1–6（可省） | 正面开间数；省略时按 `footprint` 与 `seed` 自动选 |
+| `footprint` | `[宽, 深]` mm（如 `[70, 50]`） | 基底占地，贴近 `planet_island_map` 报告的地块宽深 |
+| `palette` | `haipai`、`bund`、`modern`、`jiangnan`、`wafu`、`european`、`nordic`、`cyber`、`industrial`，或自定义颜色对象 `{ wall?, wallAlt?, trim?, band?, roof?, accent?, door?, frame?, glass?, plinth? }` | 9 套精选配色（海派石库门、外滩古典、现代玻璃、江南白墙、和风、欧陆、北欧、赛博、工业），也可自定义 `#RRGGBB` 覆写 |
+| `facade` | `brick`、`stone`、`plaster`、`glass`、`timber`、`concrete` | 立面材质与柱式/线脚细部 |
+| `bands` | `none`、`red`、`stone`、`dark`、`gold`、`neon` | 层间腰线（`neon` 发光） |
+| `door` | `stone-arch`、`wood`、`shopfront`、`modern-glass`、`double-dark`、`none` | 入口样式与可开合真门（`none` 不设门） |
+| `windows` | `framed`、`ribbon`、`arched`、`lattice`、`balcony`、`curtain` | 窗户形式（自动布置在正面与侧面/背面） |
+| `roof` | `gable`、`flat`、`hip`、`mansard`、`pagoda`、`dome`、`spire`、`setback` | 屋顶造型 |
+| `dormer` / `awning` / `podium` | 布尔值（默认 `false`） | 屋顶老虎窗 / 底层雨棚 / 宽底层裙房 |
+| `seed` | 整数 | 决定细部变化（明暗微调、亮窗位置、烟囱等） |
+| `parts` | 标准积木块数组（可选） | 额外叠加在生成建筑上的自定义积木部件 |
 
 ## 单位和比例
 
@@ -63,14 +110,35 @@
 
 | 字段 | 说明 |
 | --- | --- |
-| `shape` | `box`、`cyl`、`cone`（尖朝上）、`sphere` |
+| `shape` | `box`、`cyl`、`cone`（尖朝上）、`sphere`，以及 3 种建筑专用体块：`wedge`（直角坡面/斜面棱柱，背面在 `-Z`、斜面从 `+Z,-Y` 升到 `-Z,+Y`，8 三角形）、`gable`（双坡人字屋顶棱柱，屋脊沿 Z 在 `x=0, y=+0.5`，8 三角形）、`arch`（带半圆拱洞的门洞/券廊块，适合拱门、外滩券廊与城门洞） |
 | `size` | `[宽, 高, 深]`，正数，mm；圆柱、圆锥、球的宽和深是直径 |
 | `pos` | 中心位置，mm，默认 `[0, 0, 0]` |
 | `rot` | 弧度，XYZ 顺序的欧拉角，默认 `[0, 0, 0]` |
-| `color` | `#RRGGBB`，默认白 |
+| `color` | `#RRGGBB`，默认白（单个模型合并进岛时最多保留 **24 组**独立颜色，可放心做精致多色立面） |
 | `mat` | `toon`（默认，卡通明暗）、`glass`（干净玻璃，白天反光渐变、夜晚不发光，已修复旧版刺眼斜白条）、`window`（建筑窗户：白天是干净玻璃，夜晚在活跃岛上自动点亮暖光）、`glow`（全天按自身颜色发光，适合灯笼/霓虹招牌） |
 
-- 1–2000 块，文件不超过 2 MiB。三角形按块算：box 12、cyl 48、cone 24、sphere 168。
+积木模型顶层还支持两个可选增强字段（提升建筑质感与互动性）：
+- `lines: true`：自动为建筑折角生成干净的细描边线（风格和内置精模一致）。
+- `door: { pos: [x, y, z], w, h, color?, arch? }`：给住宅模型装一扇**会真实开合的门**（小人回家/出门时会推开门扇，`pos` 为门底中心 mm，`w`/`h` 至少 `26×48` mm，`arch: true` 为拱门）。
+
+**双坡顶 + 拱廊 + 可开合门示例**：
+
+```json
+{
+  "lines": true,
+  "door": { "pos": [0, 0, 20.4], "w": 28, "h": 48, "color": "#5c3b24", "arch": true },
+  "parts": [
+    { "shape": "box",   "size": [56, 58, 40], "pos": [0, 29, 0],   "color": "#d9cfc1" },
+    { "shape": "gable", "size": [60, 24, 44], "pos": [0, 70, 0],   "color": "#a84432" },
+    { "shape": "arch",  "size": [34, 52, 6],  "pos": [0, 26, 20],  "color": "#b9ab99" },
+    { "shape": "wedge", "size": [14, 8, 10],  "pos": [-20, 42, 23],"color": "#7b392b" },
+    { "shape": "box",   "size": [14, 18, 1],  "pos": [18, 36, 20.3],"color": "#88c8ee", "mat": "window" }
+  ]
+}
+```
+
+- 1–2000 块，文件不超过 2 MiB。三角形按块算：box 12、wedge 8、gable 8、cyl 48、cone 24、sphere 168（`arch` 按拱洞段数计）。
+- 需要自定义 2D 多边形（L 形楼、八角亭、折角裙房等 `extrude` 体块）时，请读 `planet_guide({ topic: "expert" })`。
 - 建筑窗户优先用 `mat: "window"`（白天自然、夜里亮灯）；发光件 `glow` 只用在小面积的灯、招牌上，大片的 `glow` 在泛光下会糊成一片。
 - 导入或更新积木模型时，宿主会自动返回 `bounds`（`min / max / center`）和静态几何 `warnings`：检查底面是否悬空（`minY > 2 mm`）或埋地（`minY < -4 mm`）、水平中心是否偏离原点、是否有悬空未支撑的部件。
 
@@ -80,7 +148,7 @@
   导出时选未压缩网格。解码后的顶点数据不超过 128 MiB，节点层级不超过 256 层；可以用 GPU 实例。
 - 星球只取几何、顶点色（`COLOR_0`）和材质的 `baseColorFactor`；**贴图和动画都丢掉**，全部按卡通明暗画，
   没有发光。要发光的窗和灯，用积木模型做。
-- 放进岛的合并网格时（GLB 和积木都一样）颜色归并成最多 12 组，颜色别太碎。
+- 放进岛的合并网格时（GLB 和积木都一样）颜色归并成最多 **24 组**，细节配色保留更完整。
 
 ## 三角形预算
 
@@ -88,12 +156,12 @@
 | --- | --- | --- |
 | 单个模型（导入） | 20 万 | 拒绝导入 |
 | 单个模型（画面） | 2 万以内原样画；2 万–6 万简化；超过 6 万 | 画成一个主色的方块 |
-| 一座岛上**所有 AI 模型实例合计**（近看） | 6 万 | 从离岛心最远的实例开始不画，`warnings` 里说明 |
+| 一座岛上**所有 AI 模型实例加权合计**（近看） | **12 万**（原始硬上限 18 万） | 同款模型第 1 份按 100%、第 2 份起按 50% 计费；超了从离岛心最远的实例开始不画，`warnings` 里说明 |
 | 远看 | — | 每个 AI 模型都画成 12 个三角形的方块 |
 
 「实例」按出现次数算：`replace.houses` 每栋住宅一份、模型池里的模型每用一次一份、`count: 4` 的锚点四份。
-例子：8 栋住宅都换成 5000 三角形的房子，就用掉 4 万，剩 2 万给别的。
-建议：会重复出现的模型 2000–5000 个三角形；只放一个的地标不超过 2 万。
+同款模型复用有半价优惠（第 2 份起只算 50%），例如 8 栋住宅复用同一款 5000 三角形的房子只占 `5000 + 7×2500 = 22,500`。
+建议：会重复出现的模型 2000–6000 个三角形；只放一个的地标不超过 2 万。
 
 ## 模型放进岛以后多大
 
@@ -103,7 +171,8 @@
   内置模型做锚点时按自己的大小画。
 - **分区模型池**：缩到地块大小（不放大）。规划器按真实每层 57.6 mm 匹配 `floors`，具体地块宽高以 `planet_island_map` 报告为准（大多数风格约 70–100 × 55–75 mm）。
 - **替换住宅**（`replace.houses`）：**每栋住宅地块只放一份完整模型**（不会按 `floors` 逐层叠放），等比缩放到该住宅的占地内且**不放大**（`k ≤ 1`），靠后墙对齐。
-  支持按楼层映射 `{ "1": idA, "2": idB, "3+": idC, "default": idD }`（也可以传单个 ID 字符串让全部住宅共用）；
+  支持单个资产 ID、1–8 个资产组成的模型池数组 `["asset-a", "asset-b"]`（多栋住宅自动轮换避免千篇一律），
+  或按楼层映射 `{ "1": idA, "2": ["asset-b1", "asset-b2"], "3+": idC, "default": idD }`；
   **省略 `"1"` 和 `"default"` 时，1 级营地会保留风格自带的小帐篷/小屋**，不会把高楼塞进 1 级营地。**替换自带建筑**：缩进原来那栋的占地。
 - **天际线与间距**：自制建筑的最高高度不要超过岛半径的 `1.35` 倍（`planet_island_map` 顶部与 `modelSummary` 会报告 `maxHeightRatio`），超过 `120 mm` 的高楼之间应留足水平间距避免贴面遮挡。
 - **微簇部件**：最长边超过 30 mm 的缩到 30 mm，所以微簇只适合小摊、长椅、灯、箱子这类小东西。
@@ -141,6 +210,6 @@
 - [ ] 正面朝 +Z，底面在 y = 0，x/z 居中，导入返回的 `warnings` 为空（无悬空部件、无偏移）。
 - [ ] 建筑窗户用 `mat: "window"`，点缀灯牌用小面积 `mat: "glow"`。
 - [ ] 占地贴近 `planet_island_map` 报告的目标分区地块尺寸（避免缩放 < 0.55）。
-- [ ] 三角形：重复用的 ≤ 5000，地标 ≤ 2 万，全岛 AI 模型合计 ≤ 6 万。
+- [ ] 三角形：重复用的 ≤ 6000，地标 ≤ 2 万，全岛 AI 模型加权合计 ≤ 12 万（原始 ≤ 18 万）。
 - [ ] 没有大底板、围墙圈，不挡门口和路。
 - [ ] 名字和标签写好，未使用的试做模型已用 `planet_asset_delete` 清理。
