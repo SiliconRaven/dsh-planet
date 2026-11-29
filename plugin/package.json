@@ -1,6 +1,6 @@
 {
   "name": "dsh-planet",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "把 DSH 画成一颗可以玩的小星球：一座岛是一个项目，一个小人是一个对话。DSH as a little planet: one island per project, one little person per conversation.",
   "keywords": [
     "dsh",

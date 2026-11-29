@@ -201,7 +201,9 @@ test("host validation accepts full v2 recipe blueprints and rejects invalid reci
     [{ v: 2, anchors: [{ model: "haloSpire", at: "core", count: 0 }] }, /超出范围/],
     // stages
     [{ v: 2, stages: { "7": { density: 0.5 } } }, /合法等级/],
-    [{ v: 2, stages: { "2": { unlock: ["not_a_real_unlock"] } } }, /解锁项/],
+    [{ v: 2, stages: { "2": { unlock: [""] } } }, /解锁项/],
+    [{ v: 2, stages: { "2": { unlock: ["bad\nunlock"] } } }, /解锁项/],
+    [{ v: 2, stages: { "2": { unlock: ["__proto__"] } } }, /解锁项/],
     [{ v: 2, stages: { "2": { density: 1.2 } } }, /超出范围/],
     [{ v: 2, stages: { "2": { floors: 17 } } }, /超出范围/],
     // vignettes
@@ -230,6 +232,12 @@ test("host validation accepts full v2 recipe blueprints and rejects invalid reci
     assert.equal(res.normalized, null);
     assert.match(res.errors.join("\n"), pattern, `expected ${pattern} for ${JSON.stringify(bp)}, got: ${res.errors.join("; ")}`);
   }
+
+  // Undeclared safe legacy custom vignette ID in stages.unlock passes with a soft warning (Bug #4)
+  const legacyUnlock = validateBlueprint("ws:cyber", { v: 2, stages: { "2": { unlock: ["not_a_real_unlock"] } } }, catalog, assets);
+  assert.equal(legacyUnlock.ok, true, legacyUnlock.errors.join("\n"));
+  assert.deepEqual(legacyUnlock.normalized.stages["2"].unlock, ["not_a_real_unlock"]);
+  assert.match(legacyUnlock.warnings.join("\n"), /not_a_real_unlock/);
 });
 
 test("drafts warn to prefer anchors when placements are written, and drafts/presets/bundles round-trip recipe assets cleanly", async (t) => {

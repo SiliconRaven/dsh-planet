@@ -1061,4 +1061,165 @@ test("18. Numeric bridges [0.34, 0.68] produce 2 distinct bridges oriented perpe
   }
 });
 
+test("19. Bug #1: template.blocks.*.items accepts dx/dz (mm) AND x/z (mm) identically", async () => {
+  const store = createAssetStore({
+    fetchImpl: fakeFetch({
+      [A1]: boxModel(32, 60, 32, "#d97b66"),
+      [A2]: boxModel(32, 60, 32, "#66a3d9"),
+    }),
+  });
+  const assets = [
+    { id: A1, name: "东楼", type: "blocks", size: [32, 60, 32], triangles: 12, at: 1, url: `/assets/${A1}.json` },
+    { id: A2, name: "西楼", type: "blocks", size: [32, 60, 32], triangles: 12, at: 1, url: `/assets/${A2}.json` },
+  ];
+  const makeTplBp = (useDx) => ({
+    v: 2,
+    template: {
+      ground: "concrete",
+      skeleton: {
+        roads: [{ tier: "arterial", surface: "asphalt", pts: [[-0.85, 0], [0.85, 0]] }],
+        slots: [{ id: "duo", template: "pairBlock", x: 0, z: -0.45, w: 0.65, d: 0.35 }],
+      },
+      blocks: {
+        pairBlock: {
+          items: useDx
+            ? [
+                { kind: "model", model: A1, dx: -35, dz: 10, yaw: 0 },
+                { kind: "model", model: A2, dx: 35, dz: -10, yaw: 0 },
+              ]
+            : [
+                { kind: "model", model: A1, x: -35, z: 10, yaw: 0 },
+                { kind: "model", model: A2, x: 35, z: -10, yaw: 0 },
+              ],
+        },
+      },
+    },
+  });
+  const islDx = makeIsland({ id: "ws:tpl-dx", level: 4, size: 1.8, houses: 2, bp: makeTplBp(true) });
+  islandBlueprint(islDx, { assets, store });
+  await settle();
+  const bxDx = islandBlueprint(islDx, { assets, store });
+  const LDx = layoutIsland(islDx, { bp: bxDx.bp, extraLots: bxDx.extraLots });
+  const f1 = LDx.fillers.find((f) => f.id === A1);
+  const f2 = LDx.fillers.find((f) => f.id === A2);
+  assert.ok(f1 && f2, "both dx/dz models placed");
+  const sep = Math.hypot(f1.x - f2.x, f1.z - f2.z) * 1000;
+  // (-35, 10) vs (+35, -10) -> hypot(70, 20) ≈ 72.8mm
+  assert.ok(Math.abs(sep - Math.hypot(70, 20)) < 1.5, `expected ~72.8mm separation for dx/dz, got ${sep.toFixed(1)}mm`);
+
+  // x/z produces identical coordinates
+  const islXz = makeIsland({ id: "ws:tpl-dx", level: 4, size: 1.8, houses: 2, bp: makeTplBp(false) });
+  const bxXz = islandBlueprint(islXz, { assets, store });
+  const LXz = layoutIsland(islXz, { bp: bxXz.bp, extraLots: bxXz.extraLots });
+  const g1 = LXz.fillers.find((f) => f.id === A1);
+  const g2 = LXz.fillers.find((f) => f.id === A2);
+  assert.ok(Math.hypot(f1.x - g1.x, f1.z - g1.z) < 1e-6, "dx/dz matches x/z for A1");
+  assert.ok(Math.hypot(f2.x - g2.x, f2.z - g2.z) < 1e-6, "dx/dz matches x/z for A2");
+});
+
+test("20. Bug #2: overflow homes never steal or shrink explicit custom template landmarks", async () => {
+  const store = createAssetStore({
+    fetchImpl: fakeFetch({
+      [A1]: boxModel(64, 150, 48, "#d4a373"),
+      [A2]: boxModel(60, 170, 52, "#4a6fa5"),
+    }),
+  });
+  const assets = [
+    { id: A1, name: "外滩海关大楼", type: "blocks", size: [64, 150, 48], triangles: 12, at: 1, url: `/assets/${A1}.json` },
+    { id: A2, name: "陆家嘴金融塔", type: "blocks", size: [60, 170, 52], triangles: 12, at: 1, url: `/assets/${A2}.json` },
+  ];
+  // 2 explicit landmark slots + only 2 explicit home items on a 6-house island (4 overflow homes needed!)
+  const bp = {
+    v: 2,
+    template: {
+      ground: "concrete",
+      skeleton: {
+        plaza: { x: 0, z: 0, r: 0.14, surface: "flagstone" },
+        roads: [{ tier: "arterial", surface: "asphalt", pts: [[-0.88, 0], [0.88, 0]] }],
+        slots: [
+          { id: "bund_south", template: "bundLandmark", x: -0.35, z: -0.42, w: 0.36, d: 0.30 },
+          { id: "ljz_north", template: "ljzLandmark", x: 0.35, z: -0.42, w: 0.36, d: 0.30 },
+          { id: "res_block", template: "homesBlock", x: 0, z: 0.44, w: 0.50, d: 0.28 },
+        ],
+      },
+      blocks: {
+        bundLandmark: { items: [{ kind: "model", model: A1, dx: 0, dz: 0, scale: 1 }] },
+        ljzLandmark: { items: [{ kind: "model", model: A2, dx: 0, dz: 0, scale: 1 }] },
+        homesBlock: {
+          items: [
+            { kind: "home", dx: -38, dz: 0 },
+            { kind: "home", dx: 38, dz: 0 },
+          ],
+        },
+      },
+    },
+  };
+  const isl = makeIsland({ id: "ws:tpl-hero-guard", level: 6, size: 1.8, houses: 6, bp });
+  islandBlueprint(isl, { assets, store });
+  await settle();
+  const bx = islandBlueprint(isl, { assets, store });
+  const L = layoutIsland(isl, { bp: bx.bp, extraLots: bx.extraLots });
+
+  assert.equal(L.houses.length, 6, "all 6 homes placed (2 explicit + 4 overflow)");
+  const lm1 = L.fillers.find((f) => f.id === A1);
+  const lm2 = L.fillers.find((f) => f.id === A2);
+  assert.ok(lm1 && lm2, "both custom landmarks placed");
+  assert.equal(lm1.k, 1, `bund landmark must stay full scale k=1, got ${lm1.k}`);
+  assert.equal(lm2.k, 1, `ljz landmark must stay full scale k=1, got ${lm2.k}`);
+
+  // Verify exact coordinates match their template slots (not nudged away by overflow homes)
+  const sp1 = L.plan.lots.find((s) => s.id === "bund_south");
+  const sp2 = L.plan.lots.find((s) => s.id === "ljz_north");
+  assert.ok(Math.hypot(lm1.x - sp1.x, lm1.z - sp1.z) < 1e-6, "bund landmark stayed at exact slot center");
+  assert.ok(Math.hypot(lm2.x - sp2.x, lm2.z - sp2.z) < 1e-6, "ljz landmark stayed at exact slot center");
+
+  // No overflow home overlaps either landmark slot box
+  for (const h of L.houses) {
+    assert.ok(Math.hypot(h.x - lm1.x, h.z - lm1.z) > 0.045, "no house invades bund landmark");
+    assert.ok(Math.hypot(h.x - lm2.x, h.z - lm2.z) > 0.045, "no house invades ljz landmark");
+  }
+});
+
+test("21. Bug #3: walkability diagnostics name the specific blocking building, key, and mm coordinates", () => {
+  const entry = {
+    key: "ws:dock-block", title: "码头阻挡测试岛", kind: "workspace", level: 4, size: 1.6,
+    style: { houseStyle: "cottage", biome: "meadow", terrain: "plain", palette: 0, extras: [] },
+    layout: { seed: 77, floors: [1, 2], specialty: [], lively: true },
+  };
+  const catalog = {
+    styles: ["cottage"], biomes: ["meadow"], terrains: ["plain"], extras: [], coasts: [], plans: ["square"],
+    fillers: {}, leisure: {}, islands: [entry], radius: 1.3,
+  };
+  const baseSnap = islandSnapshot(entry, null, 0, catalog);
+  const baseL = layoutIsland(baseSnap.island, layoutInputs(baseSnap));
+  const dockPt = baseL.spots.dock[baseL.spots.dock.length - 1];
+  const rDock = Math.hypot(dockPt[0], dockPt[1]) || 1;
+  // Drop a large named waterfront building right across the dock approach (inward ~25mm from dock spot)
+  const bx = dockPt[0] * ((rDock - 0.025) / rDock);
+  const bz = dockPt[1] * ((rDock - 0.025) / rDock);
+  const blocker = {
+    id: A1, name: "外滩海关大楼", lotKey: "bund_south", isAi: true,
+    x: bx, z: bz, yaw: baseL.dockA, w: 0.14, d: 0.08, h: 0.12, k: 1, build: () => {},
+  };
+  const blockedL = {
+    ...baseL,
+    fillers: [...baseL.fillers, blocker],
+    obstacles: [
+      ...baseL.obstacles,
+      { kind: "filler", filler: blocker, x: bx, z: bz, rad: 0.075 },
+    ],
+  };
+  const q = evaluateIslandQuality(baseSnap.island, blockedL, null, {
+    checkWalk: true,
+    assets: [{ id: A1, name: "外滩海关大楼" }],
+  });
+  assert.ok(q.walkIssues >= 1, "dock walkability failure detected");
+  const dockMsg = q.walkDetails.find((d) => d.includes("码头"));
+  assert.ok(dockMsg, `expected dock walk diagnostic, got: ${q.walkDetails.join(" | ")}`);
+  assert.ok(dockMsg.includes("外滩海关大楼"), `diagnostic must name blocking building: ${dockMsg}`);
+  assert.ok(dockMsg.includes("bund_south"), `diagnostic must include lotKey: ${dockMsg}`);
+  assert.match(dockMsg, /\(-?\d+,\s*-?\d+\)/, `diagnostic must include mm coordinates: ${dockMsg}`);
+  assert.match(dockMsg, /净距\s*\d+mm/, `diagnostic must include edge clearance mm: ${dockMsg}`);
+});
+
 

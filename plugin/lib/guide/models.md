@@ -49,7 +49,36 @@
 | `roof` | `gable`、`flat`、`hip`、`mansard`、`pagoda`、`dome`、`spire`、`setback` | 屋顶造型 |
 | `dormer` / `awning` / `podium` | 布尔值（默认 `false`） | 屋顶老虎窗 / 底层雨棚 / 宽底层裙房 |
 | `seed` | 整数 | 决定细部变化（明暗微调、亮窗位置、烟囱等） |
-| `parts` | 标准积木块数组（可选） | 额外叠加在生成建筑上的自定义积木部件 |
+| `parts` | 标准积木块数组（可选） | 额外叠加在生成建筑上的自定义积木部件；每块可加 **`attach`** 自动贴合表面 |
+
+### 混搭自定义 `parts` 自动吸附（`attach` + `anchors`）
+
+在参数化建筑的 `parts` 里加钟面、穹顶、招牌、檐口装饰时，不用猜墙面或屋顶坐标——直接写 **`attach`**，编译器会自动贴合建筑外表面（并向内吃进 0.6 mm，保证 0 悬空警告），`pos` 里的对应轴变成微调偏移：
+
+- `attach`: `"front"`（+Z 正面外墙）、`"back"`（-Z 背面）、`"left"`（-X 左侧）、`"right"`（+X 右侧）、`"roof"`（屋顶最高面）、`"eave"`（主墙檐口顶）、`"podium"`（底层裙房正面）。
+- 导入或更新参数化建筑时，`planet_asset_import` / `planet_asset_update` 也会直接返回精确的 **`anchors`**（`frontZ`, `backZ`, `leftX`, `rightX`, `eaveY`, `roofTopY`, `podiumFrontZ`, `podiumTopY`, `doorTopY`），方便精调位置。
+
+**外滩海关大楼（参数化主体 + `attach: "roof"` 钟塔 + `attach: "front"` 钟面）示例**：
+
+```json
+{
+  "kind": "building",
+  "floors": 4,
+  "bays": 3,
+  "footprint": [84, 56],
+  "facade": "stone",
+  "bands": "stone",
+  "door": "stone-arch",
+  "windows": "arched",
+  "roof": "flat",
+  "palette": "bund",
+  "seed": 2,
+  "parts": [
+    { "shape": "box", "size": [22, 46, 22], "pos": [0, 0, 0], "attach": "roof", "color": "#c9bfa9" },
+    { "shape": "cyl", "size": [12, 2, 12],  "pos": [0, 145, 0], "rot": [1.57, 0, 0], "attach": "front", "color": "#fff4d6", "mat": "glow" }
+  ]
+}
+```
 
 ## 单位和比例
 

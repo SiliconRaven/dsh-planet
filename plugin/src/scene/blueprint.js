@@ -437,10 +437,16 @@ export function islandBlueprint(isl, { assets = [], store = null } = {}) {
       blocksOut[bName] = {
         ...blk,
         items: blk.items.map((it) => {
-          if (!it || typeof it !== "object" || !it._resolved) return it;
+          if (!it || typeof it !== "object") return it;
           const { _resolved, ...rest } = it;
+          const norm = { ...rest };
+          if (finite(it.dx)) norm.dx = Math.max(-500, Math.min(500, it.dx));
+          if (finite(it.dz)) norm.dz = Math.max(-500, Math.min(500, it.dz));
+          if (finite(it.x)) norm.x = Math.max(-500, Math.min(500, it.x));
+          if (finite(it.z)) norm.z = Math.max(-500, Math.min(500, it.z));
+          if (!_resolved) return norm;
           const rm = asModel(_resolved);
-          return rm ? { ...rest, resolvedModel: rm } : rest;
+          return rm ? { ...norm, resolvedModel: rm } : norm;
         }),
       };
     }

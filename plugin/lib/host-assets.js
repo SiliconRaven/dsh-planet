@@ -171,10 +171,11 @@ function blockGeometryStats(parts) {
 }
 
 export function inspectBlocks(raw) {
-  let parametric = null;
+  let parametric = null, anchors = null;
   if (isParametricBuilding(raw)) {
     raw = expandParametricBuilding(raw);
     parametric = raw.parametric ?? true;
+    if (raw.anchors && typeof raw.anchors === "object") anchors = raw.anchors;
   }
   if (!Array.isArray(raw?.parts) || !raw.parts.length) throw Error("积木模型需要 1–2000 个 parts");
   if (raw.parts.length > 2000) throw tooLarge("积木模型需要 1–2000 个 parts");
@@ -223,7 +224,13 @@ export function inspectBlocks(raw) {
   if (raw.outline !== undefined) model.outline = raw.outline;
   if (door) model.door = door;
   if (parametric) model.parametric = parametric;
-  return { model, size, triangles, bounds, warnings, ...(door ? { door } : {}), ...(parametric ? { parametric } : {}) };
+  if (anchors) model.anchors = anchors;
+  return {
+    model, size, triangles, bounds, warnings,
+    ...(door ? { door } : {}),
+    ...(parametric ? { parametric } : {}),
+    ...(anchors ? { anchors } : {}),
+  };
 }
 
 function modelName(value) {
@@ -492,6 +499,7 @@ export function createAssetHost(storeDir, { now = Date.now, warn, hideUncommitte
           asset: structuredClone(asset),
           ...(info.bounds ? { bounds: info.bounds } : {}),
           ...(info.warnings ? { warnings: info.warnings } : {}),
+          ...(info.anchors ? { anchors: info.anchors } : {}),
         };
       } catch (error) {
         const { errors } = invalidModel(error);
@@ -557,6 +565,7 @@ export function createAssetHost(storeDir, { now = Date.now, warn, hideUncommitte
           asset: structuredClone(updated),
           ...(info.bounds ? { bounds: info.bounds } : {}),
           ...(info.warnings ? { warnings: info.warnings } : {}),
+          ...(info.anchors ? { anchors: info.anchors } : {}),
         };
       } catch (error) {
         const { errors, code } = invalidModel(error);

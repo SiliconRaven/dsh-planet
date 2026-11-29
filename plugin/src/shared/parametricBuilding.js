@@ -126,6 +126,8 @@ export const PARAMETRIC_PALETTES = Object.freeze({
   }),
 });
 
+const ATTACH_OPTIONS = Object.freeze(["front", "back", "left", "right", "roof", "eave", "podium"]);
+
 export const PARAMETRIC_OPTIONS = Object.freeze({
   facade: Object.freeze(["brick", "stone", "plaster", "glass", "timber", "concrete"]),
   bands: Object.freeze(["none", "red", "stone", "dark", "gold", "neon"]),
@@ -133,6 +135,7 @@ export const PARAMETRIC_OPTIONS = Object.freeze({
   windows: Object.freeze(["framed", "ribbon", "arched", "lattice", "balcony", "curtain"]),
   roof: Object.freeze(["gable", "flat", "hip", "mansard", "pagoda", "dome", "spire", "setback"]),
   palette: Object.freeze(Object.keys(PARAMETRIC_PALETTES)),
+  attach: ATTACH_OPTIONS,
 });
 
 const PALETTE_COLOR_KEYS = ["wall", "wallAlt", "trim", "band", "roof", "accent", "door", "frame", "glass", "plinth"];
@@ -208,6 +211,48 @@ function shiftHexLightness(hex, deltaL) {
 
 function isPlainObject(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Compute local axis-aligned extents around part.pos, accounting for Euler XYZ rot and extrude polygons. */
+function partExtents(part) {
+  const rot = Array.isArray(part.rot) && part.rot.length === 3 && part.rot.every(Number.isFinite) ? part.rot : [0, 0, 0];
+  const [a, b, c] = rot.map(Math.cos);
+  const [u, v, w] = rot.map(Math.sin);
+  const rows = [
+    [b * c, -b * w, v],
+    [a * w + u * v * c, a * c - u * v * w, -u * b],
+    [u * w - a * v * c, u * c + a * v * w, a * b],
+  ];
+  if (part.shape === "extrude" && Array.isArray(part.points) && part.points.length) {
+    const h = Number.isFinite(part.h) ? part.h : Number.isFinite(part.size?.[1]) ? part.size[1] : 0;
+    const hy = h * 0.5;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const pt of part.points) {
+      if (!Array.isArray(pt) || pt.length !== 2 || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
+      const [px, pz] = pt;
+      for (const py of [-hy, hy]) {
+        const vx = rows[0][0] * px + rows[0][1] * py + rows[0][2] * pz;
+        const vy = rows[1][0] * px + rows[1][1] * py + rows[1][2] * pz;
+        const vz = rows[2][0] * px + rows[2][1] * py + rows[2][2] * pz;
+        if (vx < minX) minX = vx;
+        if (vx > maxX) maxX = vx;
+        if (vy < minY) minY = vy;
+        if (vy > maxY) maxY = vy;
+        if (vz < minZ) minZ = vz;
+        if (vz > maxZ) maxZ = vz;
+      }
+    }
+    if (Number.isFinite(minX)) return { minX, maxX, minY, maxY, minZ, maxZ };
+    return { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+  }
+  if (Array.isArray(part.size) && part.size.length === 3 && part.size.every(Number.isFinite)) {
+    const [sx, sy, sz] = part.size;
+    const rx = Math.abs(rows[0][0]) * sx / 2 + Math.abs(rows[0][1]) * sy / 2 + Math.abs(rows[0][2]) * sz / 2;
+    const ry = Math.abs(rows[1][0]) * sx / 2 + Math.abs(rows[1][1]) * sy / 2 + Math.abs(rows[1][2]) * sz / 2;
+    const rz = Math.abs(rows[2][0]) * sx / 2 + Math.abs(rows[2][1]) * sy / 2 + Math.abs(rows[2][2]) * sz / 2;
+    return { minX: -rx, maxX: rx, minY: -ry, maxY: ry, minZ: -rz, maxZ: rz };
+  }
+  return { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
 }
 
 /** Detect whether a model JSON is a declarative parametric building spec. */
@@ -355,8 +400,17 @@ export function validateParametricBuilding(raw) {
       return { ok: false, error: "附加的 parts 数量过多（最多 1500 块）" };
     }
     for (let i = 0; i < raw.parts.length; i++) {
-      if (!isPlainObject(raw.parts[i])) {
+      const part = raw.parts[i];
+      if (!isPlainObject(part)) {
         return { ok: false, error: `附加的 parts 第 ${i + 1} 块必须是有效对象` };
+      }
+      if (part.attach !== undefined) {
+        if (typeof part.attach !== "string" || !ATTACH_OPTIONS.includes(part.attach)) {
+          return {
+            ok: false,
+            error: `附加的 parts 第 ${i + 1} 块的 attach "${String(part.attach)}" 无效，可选：${ATTACH_OPTIONS.join("、")}`,
+          };
+        }
       }
     }
     extraParts = raw.parts.map((p) => ({
@@ -995,6 +1049,7 @@ export function expandParametricBuilding(rawSpec) {
   };
 
   const roofBase = bodyTop - 1.0;
+  let roofTop = bodyTop;
 
   if (roofStyle === "gable") {
     const ridgeAlongX = dormer ? uD <= uW * 1.45 : uW >= uD;
@@ -1020,6 +1075,7 @@ export function expandParametricBuilding(rawSpec) {
         add("box", [aw, ah, 1.4], [0, roofBase + roofH * 0.38, overD / 2 + 0.3], pal.glass, { mat: "window" });
       }
     }
+    roofTop = roofBase + roofH + 1.0;
     maybeAddChimney(roofBase, roofH);
   } else if (roofStyle === "flat") {
     const paraH = 5.4;
@@ -1052,6 +1108,8 @@ export function expandParametricBuilding(rawSpec) {
       add("box", [skyW + 2, 7.0, skyD + 2], [-mechX * 0.8, roofBase + 5.0, uD * 0.10], pal.wall);
       add("gable", [skyW + 4.0, 4.8, skyD + 3.6], [-mechX * 0.8, roofBase + 10.6, uD * 0.10], pal.roof);
     }
+    // Flat roof deck top surface (guarantees centered/arbitrary attach:"roof" parts rest flush on deck)
+    roofTop = roofBase + 2.0;
   } else if (roofStyle === "hip") {
     // Stepped tapered hipped roof with overhanging eaves + ridge cap
     const roofH = round2(clamp(Math.min(uW, uD) * 0.42, 16, 30));
@@ -1073,6 +1131,7 @@ export function expandParametricBuilding(rawSpec) {
     const capD = Math.max(8, overD - 24.0);
     add("gable", [capD, t3H, capW], [0, y3 + t3H / 2, 0], pal.roof, { rot: [0, Math.PI / 2, 0] });
     add("box", [capW + 1.0, 2.2, 2.6], [0, y3 + t3H - 0.2, 0], pal.trim);
+    roofTop = y3 + t3H + 0.9;
     if (dormer) addFrontDormers(roofBase + 1.0, overD / 2, roofH, uD / 2 + 0.2);
     maybeAddChimney(roofBase, roofH);
   } else if (roofStyle === "mansard") {
@@ -1097,6 +1156,7 @@ export function expandParametricBuilding(rawSpec) {
     // Upper crown molding & iron cresting cap
     add("box", [crownW + 2.6, 2.2, crownD + 2.6], [0, mBase + mansardH + 0.4, 0], pal.trim);
     add("box", [crownW - 3.0, 2.0, crownD - 3.0], [0, mBase + mansardH + 1.8, 0], pal.accent);
+    roofTop = mBase + mansardH + 2.8;
     if (dormer) addFrontDormers(mBase, uD / 2, mansardH + 4, uD / 2 + 0.4);
     maybeAddChimney(mBase, mansardH);
   } else if (roofStyle === "pagoda") {
@@ -1135,6 +1195,7 @@ export function expandParametricBuilding(rawSpec) {
     for (const s of [-1, 1]) {
       add("box", [2.6, 3.8, 3.2], [s * (tierW / 2 + 2.2), yTop + topH + 0.8, 0], pal.accent);
     }
+    roofTop = yTop + topH + 1.0;
   } else if (roofStyle === "dome") {
     // Classical drum + copper/stone hemispherical dome + lantern finial
     const minSpan = Math.min(uW, uD);
@@ -1158,6 +1219,7 @@ export function expandParametricBuilding(rawSpec) {
     const cupW = clamp(drumD * 0.24, 6.5, 14);
     add("cyl", [cupW, 6.4, cupW], [0, domeTop + 1.2, 0], pal.trim);
     add("cone", [cupW * 0.95, 9.0, cupW * 0.95], [0, domeTop + 8.0, 0], pal.accent);
+    roofTop = domeTop + 12.5;
   } else if (roofStyle === "spire") {
     // Art Deco / classic stepped crown + tapered needle
     add("box", [uW + 3.0, 3.0, uD + 3.0], [0, roofBase + 1.5, 0], pal.trim);
@@ -1178,6 +1240,7 @@ export function expandParametricBuilding(rawSpec) {
     const needleW = clamp(t3W * 0.58, 4.5, 11);
     const needleH = clamp(Math.max(uW, uD) * 0.48, 22, 46);
     add("cone", [needleW, needleH, needleW], [0, y3 + t3H - 1.0 + needleH / 2, 0], pal.accent);
+    roofTop = y3 + t3H - 1.0 + needleH;
   } else if (roofStyle === "setback") {
     // Modern / Art Deco stepped upper tower tiers
     add("box", [uW + 2.4, 3.0, uD + 2.4], [0, roofBase + 1.5, 0], pal.trim);
@@ -1204,14 +1267,51 @@ export function expandParametricBuilding(rawSpec) {
     const mastH = clamp(s2H * 0.9, 14, 24);
     add("cyl", [2.4, mastH, 2.4], [0, y2 + s2H - 1.0 + mastH / 2, 0], pal.trim);
     add("sphere", [3.2, 3.2, 3.2], [0, y2 + s2H - 1.0 + mastH + 0.6, 0], pal.accent, { mat: "glow" });
+    roofTop = y2 + s2H - 1.0 + mastH + 2.2;
   }
 
+  // Exact surface anchors for mix-in parts & host inspection reporting
+  const anchors = {
+    frontZ: round2(uD / 2),
+    backZ: round2(-uD / 2),
+    leftX: round2(-uW / 2),
+    rightX: round2(uW / 2),
+    eaveY: round2(bodyTop),
+    roofTopY: round2(roofTop),
+    podiumFrontZ: round2(podium ? gD / 2 : uD / 2),
+    podiumTopY: round2(podium ? (hasPodiumStep ? groundTop : plinthH) : 0),
+    doorTopY: round2(doorMeta ? doorMeta.h : 0),
+  };
+
   // ---------------------------------------------------------------------------
-  // 9. Append optional mix-in raw block parts from caller
+  // 9. Append optional mix-in raw block parts (with optional attach snapping)
   // ---------------------------------------------------------------------------
   if (spec.parts?.length) {
     for (const extraPart of spec.parts) {
-      parts.push(extraPart);
+      const { attach, ...emitted } = extraPart;
+      if (attach) {
+        const basePos = Array.isArray(emitted.pos) && emitted.pos.length === 3
+          ? [emitted.pos[0], emitted.pos[1], emitted.pos[2]]
+          : [0, 0, 0];
+        const ext = partExtents(emitted);
+        if (attach === "front") {
+          basePos[2] = round2(anchors.frontZ - ext.minZ - 0.6 + basePos[2]);
+        } else if (attach === "back") {
+          basePos[2] = round2(anchors.backZ - ext.maxZ + 0.6 + basePos[2]);
+        } else if (attach === "left") {
+          basePos[0] = round2(anchors.leftX - ext.maxX + 0.6 + basePos[0]);
+        } else if (attach === "right") {
+          basePos[0] = round2(anchors.rightX - ext.minX - 0.6 + basePos[0]);
+        } else if (attach === "roof") {
+          basePos[1] = round2(anchors.roofTopY - ext.minY - 0.6 + basePos[1]);
+        } else if (attach === "eave") {
+          basePos[1] = round2(anchors.eaveY - ext.minY - 0.6 + basePos[1]);
+        } else if (attach === "podium") {
+          basePos[2] = round2(anchors.podiumFrontZ - ext.minZ - 0.6 + basePos[2]);
+        }
+        emitted.pos = basePos;
+      }
+      parts.push(emitted);
     }
   }
 
@@ -1220,5 +1320,6 @@ export function expandParametricBuilding(rawSpec) {
     ...(doorMeta ? { door: doorMeta } : {}),
     lines,
     parametric: spec,
+    anchors,
   };
 }

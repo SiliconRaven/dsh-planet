@@ -833,6 +833,7 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
   };
 
   const zoneGroundPatches = [];
+  const customNonHomeSlotBoxes = [];
   if (customTpl) {
     for (let si = 0; si < skeleton.slots.length; si++) {
       const slot = skeleton.slots[si];
@@ -859,11 +860,15 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
       if (slot.role === "park" || slot.role === "plaza") {
         designedSpaces.push({ kind: slot.role, x: cx, z: cz, r: Math.max(bw, bd) * 0.52 });
       }
+      let slotHasHome = false;
+      let slotHasModel = false;
       for (let ii = 0; ii < (blk.items ?? []).length; ii++) {
         const it = blk.items[ii];
         if (!it || typeof it !== "object") continue;
-        const lx = (Number.isFinite(it.x) ? it.x : 0) * 0.001;
-        const lz = (Number.isFinite(it.z) ? it.z : 0) * 0.001;
+        const rawX = Number.isFinite(it.dx) ? it.dx : (Number.isFinite(it.x) ? it.x : 0);
+        const rawZ = Number.isFinite(it.dz) ? it.dz : (Number.isFinite(it.z) ? it.z : 0);
+        const lx = clamp(rawX, -500, 500) * 0.001;
+        const lz = clamp(rawZ, -500, 500) * 0.001;
         const [dx, dz] = rotY(lx, lz, syaw);
         const ix = cx + dx, iz = cz + dz;
         const iyaw = syaw + (Number.isFinite(it.yaw) ? it.yaw : 0);
@@ -872,12 +877,14 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
         const key = `${slot.id ?? `tpl:${si}`}:${slot.template}:${ii}`;
         const kind = it.kind ?? (it.home ? "home" : (it.model || it.resolvedModel) ? "model" : it.tree ? "tree" : it.prop ? "prop" : null);
         if (kind === "home") {
+          slotHasHome = true;
           allHomeSlots.push({
             x: ix, z: iz, yaw: iyaw, fx: Math.sin(iyaw), fz: Math.cos(iyaw),
             houseKind: it.houseKind ?? null, slotIdx: si, itemIdx: ii, lotKey: key,
             slotCx: cx, slotCz: cz, slotYaw: syaw, slotW: bw, slotD: bd, zone,
           });
         } else if (kind === "model") {
+          slotHasModel = true;
           const mid = typeof it.model === "string" ? it.model : it.resolvedModel?.id ?? `custom:${ii}`;
           allModelItems.push({
             modelId: mid,
@@ -897,6 +904,9 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
           const pKind = it.prop ?? it.model;
           if (typeof pKind === "string") allPropItems.push({ kind: pKind, x: ix, z: iz, yaw: iyaw, minLevel: itemMinLv, slotIdx: si });
         }
+      }
+      if (!slotHasHome || slotHasModel) {
+        customNonHomeSlotBoxes.push(lotBox({ x: cx, z: cz, fx: Math.sin(syaw), fz: Math.cos(syaw), w: bw, d: bd }));
       }
       slotPlans.push({
         index: si, id: slot.id ?? `slot:${si}`, templateId: slot.template, templateName: slot.template,
@@ -973,6 +983,8 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
     const doorClear = BODY_R + (ultra ? 0.008 : 0.012);
     const stepClear = BODY_R + (ultra ? 0.004 : 0.007);
     if (passageKeepouts.some(([px, pz, pr]) => boxPointDist(hBox, px, pz) < pr * 0.65)) return false;
+    if ((cand.slotIdx < 0 || (customTpl && cand.slotIdx >= skeleton.slots.length))
+      && customNonHomeSlotBoxes.some((sb) => boxesOverlap(hBox, sb, 0.002))) return false;
     if (!ultra && allWorkSlots.length && boxPointDist(hBox, allWorkSlots[0].x, allWorkSlots[0].z) < 0.056) return false;
     if (homeBoxes.some((B0) => boxesOverlap(hBox, B0, pad))) return false;
     if (homeBoxes.some((B0) => boxPointDist(B0, doorX, doorZ) < doorClear || boxPointDist(B0, stepX, stepZ) < stepClear)) return false;
@@ -1211,8 +1223,8 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
     }
   };
 
-  // Tier 2: Hero landmarks FIRST (guaranteed never bumped by overflow homes!)
-  placeModelBatch((it) => HERO_IDS.has(it.modelId), primaryHomeDoorWays, false);
+  // Tier 2: Hero landmarks (and ALL explicit customTpl models!) FIRST so overflow homes never steal/shrink them!
+  placeModelBatch((it) => Boolean(customTpl) || HERO_IDS.has(it.modelId), primaryHomeDoorWays, false);
 
   // Tier 3: Overflow homes (placed in clean open space clear of Tier 1 homes, Tier 2 heroes, and walls)
   if (validHomeSlots.length < spec.houses) {
@@ -1263,8 +1275,8 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
       hm.z + hm.fz * (hm.maxD / 2 + dist),
     ]));
 
-  // Tier 4: Secondary supporting template models (clear of all homes + specialty work slots)
-  placeModelBatch((it) => !HERO_IDS.has(it.modelId), allHomeDoorWays, true);
+  // Tier 4: Secondary supporting template models (clear of all homes + specialty work slots; customTpl already ran in Tier 2)
+  if (!customTpl) placeModelBatch((it) => !HERO_IDS.has(it.modelId), allHomeDoorWays, true);
 
   const maxModelTake = Number.isFinite(B?.density)
     ? Math.round(revealedCandidates.length * densityK)

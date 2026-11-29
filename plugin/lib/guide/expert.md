@@ -63,9 +63,11 @@
 ```
 
 关键约束：
-- `skeleton` 坐标在归一化单位圆 `[-1, 1]`（按岛半径自动缩放）；`roads` ≤ 24 条；`slots` 1–64 个（每个 `slot.template` 必须存在于 `blocks` 中）。
+- `skeleton` 坐标在归一化单位圆 `[-1, 1]`（按岛半径自动缩放）；`roads` ≤ 24 条；`slots` 1–64 个（`w`/`d` 支持归一化 `0.05..1` 或毫米 `20..600`，每个 `slot.template` 必须存在于 `blocks` 中）。
 - `skeleton.surfaces`（≤ 32 块分层地面补丁）：支持 `rect`（需 `w, d`）、`circle`（需 `r`）、`poly`（需 `pts` ≥ 3 个顶点），`surface` 用标准地面材质名，`layer` 为 1–4 整数（数值大的覆盖小的）。
-- `blocks` 1–32 个模板，每模板最多 32 个 `items`（`kind`: `home` / `model` / `tree` / `prop`，`minLevel` 1–6；`home` 槽位不足时规划器会自动兜底放完所有住宅）。
+- `blocks` 1–32 个模板，每模板最多 32 个 `items`（`kind`: `home` / `model` / `tree` / `prop`，`minLevel` 1–6）。
+- **块内偏移用毫米**：每个 `item` 的 `dx`/`dz`（或 `x`/`z`）单位都是**相对槽位中心的毫米（`[-500, 500]`）**，可以在同一个街区模板内精确排布多栋楼、住宅和行道树。
+- **地标优先占位**：自定义 `template` 里所有显式 `kind: "model"` 地标都会优先于溢出住宅落位，溢出兜底住宅不会抢占或挤缩显式模型槽位（若显式 `home` 槽位不足，规划器只在空余土地自动补齐住宅）。
 
 ## 2. 按稳定地块键精确控位（`blueprint.lots`）
 

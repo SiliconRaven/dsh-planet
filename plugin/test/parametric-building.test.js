@@ -309,6 +309,142 @@ test("mix-in parts append cleanly on top of parametric body without mutating cal
   assertValidBuilding(expanded, "mix-in-parts");
 });
 
+test("anchors report exact wall, eave, roof, podium, and door coordinates, and mirror stays synced", async () => {
+  const [sharedSrc, hostSrc] = await Promise.all([
+    readFile(new URL("../src/shared/parametricBuilding.js", import.meta.url), "utf8"),
+    readFile(new URL("../lib/host-parametric.js", import.meta.url), "utf8"),
+  ]);
+  assert.equal(hostSrc, sharedSrc, "lib/host-parametric.js must stay byte-for-byte identical to src/shared/parametricBuilding.js");
+
+  // Standard building without podium
+  const std = expandParametricBuilding({
+    kind: "building",
+    floors: 3,
+    bays: 3,
+    footprint: [80, 56],
+    facade: "stone",
+    door: "stone-arch",
+    roof: "flat",
+    palette: "bund",
+    seed: 1,
+  });
+  assert.equal(std.anchors.frontZ, 28);
+  assert.equal(std.anchors.backZ, -28);
+  assert.equal(std.anchors.leftX, -40);
+  assert.equal(std.anchors.rightX, 40);
+  assert.equal(std.anchors.podiumFrontZ, 28);
+  assert.equal(std.anchors.podiumTopY, 0);
+  assert.equal(std.anchors.doorTopY, std.door.h);
+  assert(std.anchors.eaveY > 100 && std.anchors.roofTopY >= std.anchors.eaveY);
+
+  // Podium building: upper tower steps inward while podiumFrontZ keeps full footprint depth
+  const pod = expandParametricBuilding({
+    kind: "building",
+    floors: 3,
+    bays: 3,
+    footprint: [80, 60],
+    facade: "stone",
+    door: "none",
+    roof: "mansard",
+    podium: true,
+    palette: "bund",
+    seed: 2,
+  });
+  assert.equal(pod.anchors.podiumFrontZ, 30);
+  assert(pod.anchors.frontZ < pod.anchors.podiumFrontZ, "podium upper tower frontZ should step behind podiumFrontZ");
+  assert(pod.anchors.podiumTopY > 40, "multi-floor podiumTopY should report ground podium roof height");
+  assert.equal(pod.anchors.doorTopY, 0, "door:'none' should report doorTopY=0");
+  assert(pod.anchors.roofTopY > pod.anchors.eaveY, "mansard roofTopY should exceed eaveY");
+});
+
+test("mix-in parts attach snapping seats Bund Customs House clock dial, roof dome, all 7 modes, and extrude with zero warnings", () => {
+  // Invalid attach values must fail validation cleanly with Chinese error
+  for (const badAttach of ["top", "ceiling", 123, null]) {
+    const res = validateParametricBuilding({
+      kind: "building",
+      parts: [{ shape: "box", size: [10, 10, 4], pos: [0, 60, 0], attach: badAttach }],
+    });
+    assert.equal(res.ok, false, `attach=${JSON.stringify(badAttach)} should fail`);
+    assert.match(res.error, /attach/);
+  }
+
+  // Hero scenario: Bund Customs House with rotated clock dial (attach:"front") + rooftop copper dome (attach:"roof")
+  for (const roof of ["flat", "mansard"]) {
+    const customs = expandParametricBuilding({
+      kind: "building",
+      floors: 3,
+      bays: 3,
+      footprint: [84, 58],
+      facade: "stone",
+      bands: "stone",
+      door: "stone-arch",
+      windows: "arched",
+      roof,
+      podium: true,
+      palette: "bund",
+      seed: 1,
+      parts: [
+        // Rotated cylinder clock dial facing +Z (thickness=2 along Z after rotX=PI/2)
+        { shape: "cyl", size: [14, 2, 14], pos: [0, 96, 0], rot: [Math.PI / 2, 0, 0], color: "#f6efe0", mat: "glow", attach: "front" },
+        // Fine outward offset on front clock hands
+        { shape: "box", size: [1.4, 5.4, 0.8], pos: [0, 97.5, 1.2], color: "#2c241e", mat: "toon", attach: "front" },
+        // Rooftop copper dome seated cleanly on roof
+        { shape: "sphere", size: [24, 18, 24], pos: [0, 0, 0], color: "#4f665f", mat: "toon", attach: "roof" },
+      ],
+    });
+    const appended = customs.parts.slice(-3);
+    for (const p of appended) {
+      assert.equal("attach" in p, false, "attach must be stripped from emitted block parts");
+    }
+    // Rotated cylinder has effective Z-depth 2 => pos[2] = frontZ + 1 - 0.6 = frontZ + 0.4
+    assert.equal(appended[0].pos[2], Math.round((customs.anchors.frontZ + 0.4) * 100) / 100);
+    // Dome height 18 => pos[1] = roofTopY + 9 - 0.6 = roofTopY + 8.4
+    assert.equal(appended[2].pos[1], Math.round((customs.anchors.roofTopY + 8.4) * 100) / 100);
+    assertValidBuilding(customs, `bund-customs-${roof}`);
+  }
+
+  // All 7 attach modes + extrude polygon on a podium building
+  const allModes = expandParametricBuilding({
+    kind: "building",
+    floors: 3,
+    bays: 2,
+    footprint: [76, 54],
+    facade: "brick",
+    door: "stone-arch",
+    roof: "flat",
+    podium: true,
+    palette: "haipai",
+    seed: 2,
+    parts: [
+      { shape: "box", size: [12, 8, 3], pos: [0, 80, 0], color: "#d9cfc0", attach: "front" },
+      { shape: "box", size: [10, 8, 3], pos: [0, 80, 0], color: "#d9cfc0", attach: "back" },
+      { shape: "box", size: [3, 8, 10], pos: [0, 80, 0], color: "#d9cfc0", attach: "left" },
+      { shape: "box", size: [3, 8, 10], pos: [0, 80, 0], color: "#d9cfc0", attach: "right" },
+      { shape: "box", size: [12, 6, 4], pos: [0, 26, 0], color: "#c99c52", attach: "podium" },
+      { shape: "box", size: [16, 10, 16], pos: [0, 0, 0], color: "#5c4a44", attach: "roof" },
+      { shape: "extrude", points: [[-8, -6], [8, -6], [8, 6], [-8, 6]], h: 6, pos: [14, 0, 0], color: "#c99c52", attach: "eave" },
+    ],
+  });
+  assertValidBuilding(allModes, "all-7-attach-modes-and-extrude");
+
+  // attach:"roof" works cleanly with zero floating warnings across all 8 roof types
+  for (const roof of PARAMETRIC_OPTIONS.roof) {
+    const topped = expandParametricBuilding({
+      kind: "building",
+      floors: 2,
+      bays: 2,
+      footprint: [72, 52],
+      roof,
+      palette: "bund",
+      seed: 1,
+      parts: [
+        { shape: "cyl", size: [12, 10, 12], pos: [0, 0, 0], color: "#c9a659", attach: "roof" },
+      ],
+    });
+    assertValidBuilding(topped, `attach-roof-${roof}`);
+  }
+});
+
 test("broad matrix across extreme footprints, floor counts, and modifiers produces zero warnings", () => {
   const footprints = [[36, 32], [56, 46], [70, 50], [96, 64], [42, 82], [140, 100]];
   const floorsList = [1, 2, 3, 4, 6, 12];

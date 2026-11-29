@@ -1094,6 +1094,10 @@ test("planet_asset_import compiles Parametric Building Kit (kind='building') wit
     dormer: true,
     palette: "haipai",
     seed: 1,
+    parts: [
+      { shape: "cyl", size: [12, 2, 12], pos: [0, 95, 0], rot: [Math.PI / 2, 0, 0], attach: "front", color: "#fff4d6", mat: "glow" },
+      { shape: "box", size: [14, 14, 14], pos: [0, 0, 0], attach: "roof", color: "#5c4a44" },
+    ],
   }));
 
   const imported = await tools.get("planet_asset_import").execute(
@@ -1109,10 +1113,69 @@ test("planet_asset_import compiles Parametric Building Kit (kind='building') wit
   assert.equal(imported.asset.door.arch, true);
   assert.match(imported.hint, /planet_asset_view/);
 
-  // Stored model JSON is expanded standard blocks with parts, door, and lines: true
+  // Bug #5: parametric import returns exact anchors for frontZ / eaveY / roofTopY
+  assert.ok(imported.anchors && Number.isFinite(imported.anchors.frontZ), "import response returns anchors.frontZ");
+  assert.ok(Number.isFinite(imported.anchors.eaveY) && Number.isFinite(imported.anchors.roofTopY));
+  assert.equal(imported.anchors.frontZ, 25);
+
+  // Stored model JSON is expanded standard blocks with parts, door, anchors, and lines: true
   const { bytes } = await assets.readModel(imported.asset.id);
   const storedModel = JSON.parse(bytes.toString("utf8"));
   assert.ok(Array.isArray(storedModel.parts) && storedModel.parts.length >= 15);
   assert.equal(storedModel.lines, true);
   assert.ok(storedModel.door && storedModel.door.h >= 42);
+  assert.deepEqual(storedModel.anchors, imported.anchors);
+});
+
+test("field-test fixes: template item mm dx/dz & x/z, legacy stages unlock custom vignettes, and slot mm dimensions", () => {
+  const assetId = "asset-11111111-1111-4111-8111-111111111111";
+  const bp = {
+    v: 2,
+    template: {
+      ground: "asphalt",
+      skeleton: {
+        slots: [
+          { id: "bund_1", zone: "waterfront", x: -0.3, z: 0, w: 560, d: 180, template: "bund_block" },
+          { id: "norm_2", zone: "core", x: 0.3, z: 0, w: 0.45, d: 0.35, template: "bund_block" },
+        ],
+      },
+      blocks: {
+        bund_block: {
+          items: [
+            { kind: "model", model: assetId, dx: -40, dz: 25, minLevel: 2 },
+            { kind: "home", x: 35, z: -20 },
+          ],
+        },
+      },
+    },
+    vignettes: [
+      { id: "石库门_弄堂-01", zone: "residential", parts: [{ model: "neonStorefront", dx: 0, dz: 0 }] },
+    ],
+    stages: {
+      "3": { unlock: ["commercial", "石库门_弄堂-01", "legacy_custom_plaza"] },
+    },
+  };
+
+  const res = validateBlueprint("ws:test-city", bp, sampleCatalog, new Set([assetId]));
+  assert.equal(res.ok, true, res.errors.join("\n"));
+  assert.equal(res.normalized.template.blocks.bund_block.items[0].dx, -40);
+  assert.equal(res.normalized.template.blocks.bund_block.items[0].dz, 25);
+  assert.equal(res.normalized.template.blocks.bund_block.items[1].x, 35);
+  assert.equal(res.normalized.template.blocks.bund_block.items[1].z, -20);
+  assert.deepEqual(res.normalized.stages["3"].unlock, ["commercial", "石库门_弄堂-01", "legacy_custom_plaza"]);
+  // Declared custom vignette has no warning; undeclared legacy vignette emits a soft warning
+  assert.equal(res.warnings.length, 1);
+  assert.match(res.warnings[0], /legacy_custom_plaza/);
+
+  // Stored round-trip succeeds cleanly with no warnings
+  const stored = validateBlueprint("ws:test-city", res.normalized, null, null, { stored: true });
+  assert.equal(stored.ok, true, stored.errors.join("\n"));
+  assert.deepEqual(stored.normalized, res.normalized);
+
+  // Truly invalid unlock values (empty, control char, non-string) still hard-fail
+  for (const badUnlock of ["", "   ", 123, "bad\u0000id"]) {
+    const bad = validateBlueprint("ws:test-city", { v: 2, stages: { "2": { unlock: [badUnlock] } } }, sampleCatalog);
+    assert.equal(bad.ok, false, `expected invalid unlock ${JSON.stringify(badUnlock)}`);
+    assert.match(bad.errors.join("\n"), /解锁项/);
+  }
 });

@@ -93,7 +93,7 @@ export function draftQuality(snapshot, options = layoutInputs(snapshot), levels 
     if (q.templateMode && q.templateRatio < 0.95) sayError(level, `模板里的楼只放下了 ${q.templatePlaced}/${q.templateExpected}`);
     if (q.emptyRatio > 0.15) sayError(level, `空地约 ${Math.round(q.emptyRatio * 100)}%（内置预设不超过 15%）`);
     if (!q.homesOk) sayError(level, `住宅 ${q.homes} 栋，应有 ${q.expectedHomes} 栋（每栋都要放得下）`);
-    if (q.walkIssues) sayError(level, `${q.walkIssues} 处人走不到（如 ${String(q.walkDetails[0]).replace(/: unreachable$/, "：没有路").replace(/: blocked \((.*)\)$/, "：被挡住（$1）")}）`);
+    if (q.walkIssues) sayError(level, `${q.walkIssues} 处人走不到（${q.walkDetails.slice(0, 2).join("；")}）`);
     if (q.genericBlocks) sayError(level, `${q.genericBlocks} 个占位方块（模型不存在或没加载好）`);
     for (const w of q.warnings ?? []) {
       if (seenWarnings.has(w)) continue;

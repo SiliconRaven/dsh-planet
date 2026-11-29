@@ -551,12 +551,17 @@ function normalizeBlueprint(key, blueprint, catalog, assetIds, { stored = false,
     });
     planReaders.green = (value, path) => strictRange(value, path, 0, 0.3);
 
+    const isSafeVignetteId = (v) => {
+      if (typeof v !== "string") return "";
+      const id = v.trim();
+      if (!id || Array.from(id).length > 64 || id.search(BP_CONTROLS) !== -1 || ["__proto__", "constructor", "prototype"].includes(id)) return "";
+      return id;
+    };
     const customVignetteIds = new Set();
     if (Array.isArray(fields.vignettes)) {
       for (const item of fields.vignettes) {
-        if (item && typeof item === "object" && typeof item.id === "string" && BP_MODEL_ID.test(item.id.trim())) {
-          customVignetteIds.add(item.id.trim());
-        }
+        const id = isSafeVignetteId(item?.id);
+        if (id) customVignetteIds.add(id);
       }
     }
     const allowedUnlocks = new Set([...BP_ZONES, ...BP_INFRA, ...BP_BUILTIN_VIGNETTES, ...customVignetteIds]);
@@ -573,9 +578,9 @@ function normalizeBlueprint(key, blueprint, catalog, assetIds, { stored = false,
       const seen = new Set();
       return bpList(value, path, errors, (raw, at) => bpFields(raw, at, errors, {
         id: (v, p) => {
-          const id = typeof v === "string" ? v.trim() : "";
-          if (!id || id.length > 64 || !BP_MODEL_ID.test(id) || ["__proto__", "constructor", "prototype"].includes(id)) {
-            errors.push(`${p} 必须是 1 到 64 个字母/数字/连字符组成的微簇 ID`);
+          const id = isSafeVignetteId(v);
+          if (!id) {
+            errors.push(`${p} 必须是 1 到 64 个字符的合法微簇 ID`);
             return undefined;
           }
           if (seen.has(id)) {
@@ -613,7 +618,18 @@ function normalizeBlueprint(key, blueprint, catalog, assetIds, { stored = false,
           continue;
         }
         const stage = bpFields(spec, `${path}.${lvl}`, errors, {
-          unlock: (v, p) => bpList(v, p, errors, (item, at) => strictEnum(item, at, allowedUnlocks, "解锁项"), 32),
+          unlock: (v, p) => bpList(v, p, errors, (item, at) => {
+            const id = isSafeVignetteId(item);
+            if (!id) {
+              errors.push(`${at} 不是合法的解锁项：${JSON.stringify(item)}`);
+              return undefined;
+            }
+            if (allowedUnlocks.has(id)) return id;
+            if (!stored) {
+              warnings.push(`${at}：未声明的解锁项 ${JSON.stringify(id)}（保留为遗留自定义微簇 ID）`);
+            }
+            return id;
+          }, 32),
           density: (v, p) => strictRange(v, p, 0, 1),
           floors: (v, p) => strictRange(v, p, 1, 16, true),
         });
@@ -839,8 +855,8 @@ function normalizeBlueprint(key, blueprint, catalog, assetIds, { stored = false,
               zone: (z, zp) => strictEnum(z, zp, BP_ZONES_SET, "分区"),
               x: unitCoord,
               z: unitCoord,
-              w: (w, wp) => strictRange(w, wp, 0.01, 500),
-              d: (d, dp) => strictRange(d, dp, 0.01, 500),
+              w: (w, wp) => strictRange(w, wp, 0.01, 600),
+              d: (d, dp) => strictRange(d, dp, 0.01, 600),
               yaw: number,
               template: (t, tp) => {
                 const name = typeof t === "string" ? t.trim() : "";
@@ -878,19 +894,19 @@ function normalizeBlueprint(key, blueprint, catalog, assetIds, { stored = false,
               continue;
             }
             const parsed = bpFields(spec, `${p}.${blockName}`, errors, {
-              w: (w, wp) => strictRange(w, wp, 0.01, 500),
-              d: (d, dp) => strictRange(d, dp, 0.01, 500),
+              w: (w, wp) => strictRange(w, wp, 0.01, 600),
+              d: (d, dp) => strictRange(d, dp, 0.01, 600),
               ground: (g, gp) => strictEnum(g, gp, STYLE_GROUNDS_SET, "地面材质"),
               items: (itemsVal, ip) => bpList(itemsVal, ip, errors, (item, iat) => {
                 const parsedItem = bpFields(item, iat, errors, {
                   kind: (k, kp) => strictEnum(k, kp, TEMPLATE_ITEM_KINDS, "模板元素类型"),
                   model: modelRef,
-                  x: (n, np) => strictRange(n, np, -1, 1),
-                  z: (n, np) => strictRange(n, np, -1, 1),
+                  x: (n, np) => strictRange(n, np, -500, 500),
+                  z: (n, np) => strictRange(n, np, -500, 500),
                   dx: (n, np) => strictRange(n, np, -500, 500),
                   dz: (n, np) => strictRange(n, np, -500, 500),
-                  w: (n, np) => strictRange(n, np, 0.01, 500),
-                  d: (n, np) => strictRange(n, np, 0.01, 500),
+                  w: (n, np) => strictRange(n, np, 0.01, 600),
+                  d: (n, np) => strictRange(n, np, 0.01, 600),
                   yaw: number,
                   scale: (n, np) => strictRange(n, np, 0.1, 10),
                   minLevel: recipeMinLevel,

@@ -670,11 +670,131 @@ export function evaluateIslandQuality(isl, L, preset = null, { checkWalk = true,
   const walkDetails = [];
   if (checkWalk && L.loop?.length) {
     const start = L.loop[0];
+    const assetNameMap = new Map(
+      (Array.isArray(assets) ? assets : [])
+        .filter((a) => a && typeof a.id === "string" && typeof a.name === "string" && a.name)
+        .map((a) => [a.id, a.name]),
+    );
+    const fmtMmPt = (x, z) => `(${Math.round(x * 1000)}, ${Math.round(z * 1000)})`;
+    const spotTitle = (label) => {
+      if (label === "dock") return "码头";
+      if (label.startsWith("door:")) return `住宅#${label.slice(5)} 门口`;
+      if (label.startsWith("st:")) return `工位(${label.slice(3)})`;
+      if (label.startsWith("leisure:")) return `休闲位(${label.slice(8)})`;
+      return label;
+    };
+    const buildingTag = (item) => {
+      const b = item.b ?? {};
+      if (item.kind === "home") {
+        const cn = b.custom?.name || (b.custom?.id ? assetNameMap.get(b.custom.id) : null);
+        const lk = b.lotKey ? `[${b.lotKey}]` : "";
+        return cn ? `「${cn}」(住宅#${b.i})${lk}` : `住宅#${b.i}${lk}`;
+      }
+      if (item.kind === "cityTower") {
+        return `城市楼${b.lotKey ? `[${b.lotKey}]` : ""}`;
+      }
+      const rawId = b.asset ?? b.id ?? item.id;
+      const nm = b.name || assetNameMap.get(rawId) || null;
+      const lk = b.lotKey ? `[${b.lotKey}]` : "";
+      if (nm && nm !== rawId) return `「${nm}」${lk}`;
+      return `${rawId}${lk}`;
+    };
+    const pointSegDist = (px, pz, a, b) => {
+      const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz;
+      if (l2 < 1e-12) return Math.hypot(px - a[0], pz - a[1]);
+      const t = Math.max(0, Math.min(1, ((px - a[0]) * dx + (pz - a[1]) * dz) / l2));
+      return Math.hypot(px - (a[0] + dx * t), pz - (a[1] + dz * t));
+    };
+    const nearestRoadTarget = (pt) => {
+      let bestD = Math.hypot(pt[0], pt[1]);
+      let best = [0, 0];
+      for (const st of streets) {
+        for (let i = 0; i + 1 < (st.pts?.length ?? 0); i++) {
+          const [ax, az] = st.pts[i], [bx, bz] = st.pts[i + 1];
+          const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+          const t = l2 > 1e-12 ? Math.max(0, Math.min(1, ((pt[0] - ax) * dx + (pt[1] - az) * dz) / l2)) : 0;
+          const qx = ax + dx * t, qz = az + dz * t;
+          const d = Math.hypot(pt[0] - qx, pt[1] - qz);
+          if (d > 0.008 && d < bestD) { bestD = d; best = [qx, qz]; }
+        }
+      }
+      return best;
+    };
+    const diagnoseWalk = (pt, label, reason, probePt = null) => {
+      const refPt = probePt ?? pt;
+      const segEnd = nearestRoadTarget(pt);
+      const candidates = [];
+      for (const item of allBuildings) {
+        const b = item.b;
+        const bx = Number.isFinite(b?.x) ? b.x : item.box.cx;
+        const bz = Number.isFinite(b?.z) ? b.z : item.box.cz;
+        const dSpot = boxPointDist(item.box, refPt[0], refPt[1]);
+        const dSeg = boxSegDist(item.box, pt, segEnd);
+        const dPlaza = boxSegDist(item.box, pt, start);
+        const clear = Math.min(dSpot, dSeg, dPlaza);
+        if (clear <= 0.12) {
+          candidates.push({ clear, text: `${buildingTag(item)} ${fmtMmPt(bx, bz)}（净距 ${Math.max(0, Math.round(clear * 1000))}mm）` });
+        }
+      }
+      for (const st of stations) {
+        let best = Infinity;
+        for (const bl of st.blocks ?? []) {
+          const d1 = Math.max(0, Math.hypot(refPt[0] - bl.x, refPt[1] - bl.z) - bl.rad);
+          const d2 = Math.max(0, pointSegDist(bl.x, bl.z, pt, segEnd) - bl.rad);
+          if (d1 < best) best = d1;
+          if (d2 < best) best = d2;
+        }
+        if (best <= 0.12) {
+          candidates.push({ clear: best, text: `专长建筑(${st.kind}) ${fmtMmPt(st.x, st.z)}（净距 ${Math.max(0, Math.round(best * 1000))}mm）` });
+        }
+      }
+      const waters = [
+        ...(Array.isArray(L.customWater) ? L.customWater : []),
+        ...(L.canal?.pts && !(L.customWater?.length) ? [{ kind: "canal", pts: L.canal.pts, w: L.canal.w ?? 0.04 }] : []),
+      ];
+      for (const wt of waters) {
+        if (!Array.isArray(wt.pts) || wt.pts.length < 2) continue;
+        const hw = (wt.w ?? 0.04) * 0.5;
+        let best = Math.max(0, polyDist(refPt[0], refPt[1], wt.pts) - hw);
+        for (const f of [0.25, 0.5, 0.75]) {
+          const mx = pt[0] + (segEnd[0] - pt[0]) * f;
+          const mz = pt[1] + (segEnd[1] - pt[1]) * f;
+          const dm = Math.max(0, polyDist(mx, mz, wt.pts) - hw);
+          if (dm < best) best = dm;
+        }
+        if (best <= 0.12) {
+          const mid = wt.pts[Math.floor(wt.pts.length / 2)];
+          candidates.push({ clear: best, text: `水系(${wt.kind ?? "river"}) ${fmtMmPt(mid[0], mid[1])}（净距 ${Math.max(0, Math.round(best * 1000))}mm）` });
+        }
+      }
+      candidates.sort((a, b) => a.clear - b.clear);
+      const top = [];
+      const seen = new Set();
+      for (const c of candidates) {
+        if (seen.has(c.text)) continue;
+        seen.add(c.text);
+        top.push(c.text);
+        if (top.length >= 2) break;
+      }
+      const title = spotTitle(label);
+      const coords = fmtMmPt(pt[0], pt[1]);
+      const isWater = /in the water/i.test(String(reason));
+      if (isWater) {
+        if (top.length) {
+          return `${title}不可达 ${coords}：落点过于贴近海岸线/入水（${reason}），且被 ${top.join("、")} 挡住通道`;
+        }
+        return `${title}落点入水 ${coords}（${reason}）：${label === "dock" ? "码头位置过于贴近海岸线或被岸边挤入海中" : "点位过于贴近海岸线或超出陆地边缘"}`;
+      }
+      if (top.length) {
+        return `${title}不可达 ${coords}：被 ${top.join("、")} 挡住通道`;
+      }
+      return `${title}不可达 ${coords}（${reason === "unreachable" ? "没有可行通道" : reason}）`;
+    };
     const checkPt = (pt, label) => {
       const prob = spotProblem(L, pt[0], pt[1]);
-      if (prob) { walkDetails.push(`${label}: ${prob}`); return; }
+      if (prob) { walkDetails.push(diagnoseWalk(pt, label, prob, pt)); return; }
       const rt = routeOn(L, start, [pt[0], pt[1]]);
-      if (!rt || !rt.length) { walkDetails.push(`${label}: unreachable`); return; }
+      if (!rt || !rt.length) { walkDetails.push(diagnoseWalk(pt, label, "unreachable", pt)); return; }
       let [x, z] = start;
       for (const [nx, nz] of rt) {
         const seg = Math.hypot(nx - x, nz - z);
@@ -683,7 +803,7 @@ export function evaluateIslandQuality(isl, L, preset = null, { checkWalk = true,
           const px = x + ((nx - x) * i) / steps, pz = z + ((nz - z) * i) / steps;
           if (Math.hypot(px - pt[0], pz - pt[1]) < 0.012) continue;
           const sp = spotProblem(L, px, pz);
-          if (sp) { walkDetails.push(`${label}: blocked (${sp})`); return; }
+          if (sp) { walkDetails.push(diagnoseWalk(pt, label, `blocked (${sp})`, [px, pz])); return; }
         }
         x = nx; z = nz;
       }
@@ -715,7 +835,7 @@ export function evaluateIslandQuality(isl, L, preset = null, { checkWalk = true,
   if (!templateOk) errors.push(`模板里的楼只放下了 ${templatePlaced}/${templateExpected}`);
   if (emptyRatio > 0.15) errors.push(`空地约 ${Math.round(emptyRatio * 100)}%（内置预设不超过 15%）`);
   if (!homesOk) errors.push(`住宅 ${homes.length} 栋，应有 ${expectedHomes} 栋（每栋都要放得下）`);
-  if (walkDetails.length > 0) errors.push(`${walkDetails.length} 处人走不到（如 ${String(walkDetails[0]).replace(/: unreachable$/, "：没有路").replace(/: blocked \((.*)\)$/, "：被挡住（$1）")}）`);
+  if (walkDetails.length > 0) errors.push(`${walkDetails.length} 处人走不到（${walkDetails.slice(0, 2).join("；")}）`);
   if (genericBlocks > 0) errors.push(`${genericBlocks} 个占位方块（模型不存在或没加载好）`);
   if (!shapeOk) errors.push(`岛屿轮廓 ${L.shape?.silhouette} 与目标 ${preset?.shape} 不一致`);
   const pass = errors.length === 0;
