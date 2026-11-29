@@ -266,3 +266,43 @@ test("apply requests without valid session IDs share one fallback bucket", async
   assert.match(results[30].errors[0], /每分钟最多 30 次/);
   assert.equal((await apply(execFor("unknown"))).ok, true);
 });
+
+test("planet_island_apply surfaces dropped custom template item warnings as soft warnings without failing pass", async () => {
+  const tools = new Map();
+  const droppedWarning = "6 级：槽位 lane_west 的 梧桐树 (asset-tree) 在 (-120, 45)mm 放不下（与住宅重叠），已原地跳过";
+  registerBlueprintTools(
+    { inject: (_deps, cb) => cb({ tools: { register: (d) => tools.set(d.name, d) } }) },
+    { islands: () => ({ islands: [island] }), get: () => ({ key: island.key, rev: 1, current: null, history: [] }) },
+    {
+      drafts: {
+        async put() {
+          return {
+            ok: true,
+            step: 1,
+            stepCount: 1,
+            changed: ["template"],
+            warnings: [],
+            quality: {
+              pass: true,
+              errors: [],
+              warnings: [droppedWarning],
+              problems: [],
+              levels: [{ level: 6, pass: true }],
+              droppedItems: [{ slotId: "lane_east", label: "报刊亭", reason: "靠近道路" }],
+            },
+          };
+        },
+        status: () => ({ key: island.key, draft: null, outcome: null }),
+      },
+    },
+  );
+  const res = await tools.get("planet_island_apply").execute(
+    { key: island.key, blueprint: { v: 2 } },
+    execFor("soft-warn"),
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.quality.pass, true);
+  assert.match(res.message, /通过；软性提醒（warnings，不阻塞通过）/);
+  assert.match(res.message, /槽位 lane_west 的 梧桐树/);
+  assert.match(res.message, /槽位 lane_east 的 报刊亭.*已原地跳过/);
+});

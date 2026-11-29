@@ -1595,7 +1595,14 @@ export function registerBlueprintTools(ctx, host, { now = Date.now, assets, pres
     function formatQualityFeedback(q) {
       if (!q) return "";
       const hardErrors = Array.isArray(q.errors) ? q.errors : (q.pass ? [] : (q.problems ?? []));
-      const softWarnings = Array.isArray(q.warnings) ? q.warnings : [];
+      const baseWarnings = Array.isArray(q.warnings) ? q.warnings : [];
+      const droppedList = Array.isArray(q.droppedItems) ? q.droppedItems : [];
+      const extraDropped = droppedList
+        .map((d) => typeof d === "string"
+          ? d
+          : `槽位 ${d?.slotId ?? "?"} 的 ${d?.label || d?.modelId || "物件"} 未能放下（${d?.reason ?? "局部空间不足"}，已原地跳过）`)
+        .filter((msg) => msg && !baseWarnings.some((w) => w.includes(msg)));
+      const softWarnings = [...baseWarnings, ...extraDropped];
       if (q.pass) {
         if (softWarnings.length) {
           return ` 质量检查（1/3/6 级，和内置预设同一套）：通过；软性提醒（warnings，不阻塞通过）：${softWarnings.join("；")}。`;

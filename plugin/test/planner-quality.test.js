@@ -1222,4 +1222,143 @@ test("21. Bug #3: walkability diagnostics name the specific blocking building, k
   assert.match(dockMsg, /净距\s*\d+mm/, `diagnostic must include edge clearance mm: ${dockMsg}`);
 });
 
+test("22. v0.2.2 Bug #1: small prop model (18×18×33mm) in custom template without w/d keeps scale ≈ 1.0 (not 0.46×)", async () => {
+  const store = createAssetStore({
+    fetchImpl: fakeFetch({
+      [A1]: boxModel(18, 33, 18, "#4c956c"), // sycamore tree prop
+      [A2]: boxModel(20, 14, 10, "#bc6c25"), // bench prop
+    }),
+  });
+  const assets = [
+    { id: A1, name: "法国梧桐", type: "blocks", size: [18, 33, 18], triangles: 12, at: 1, url: `/assets/${A1}.json` },
+    { id: A2, name: "滨江长椅", type: "blocks", size: [20, 14, 10], triangles: 12, at: 1, url: `/assets/${A2}.json` },
+  ];
+  const bp = {
+    v: 2,
+    template: {
+      ground: "concrete",
+      skeleton: {
+        roads: [{ tier: "arterial", surface: "asphalt", pts: [[-0.85, 0], [0.85, 0]] }],
+        slots: [{ id: "puxi_lane", template: "lane", x: 0, z: -0.45, w: 0.65, d: 0.36 }],
+      },
+      blocks: {
+        lane: {
+          items: [
+            // Omitting w and d completely -> must use intrinsic 18×18×33mm and 20×10×14mm at scale 1.0!
+            { kind: "model", model: A1, dx: -30, dz: 0 },
+            { kind: "model", model: A2, dx: 30, dz: 0 },
+          ],
+        },
+      },
+    },
+  };
+  const isl = makeIsland({ id: "ws:prop-scale", level: 4, size: 1.8, houses: 2, bp });
+  islandBlueprint(isl, { assets, store });
+  await settle();
+  const bx = islandBlueprint(isl, { assets, store });
+  const L = layoutIsland(isl, { bp: bx.bp, extraLots: bx.extraLots });
+  const tree = L.fillers.find((f) => f.id === A1);
+  const bench = L.fillers.find((f) => f.id === A2);
+  assert.ok(tree && bench, "both small props placed");
+  assert.equal(tree.k, 1, `sycamore tree without w/d must keep scale 1.0 (not 0.46), got ${tree.k}`);
+  assert.equal(bench.k, 1, `bench without w/d must keep scale 1.0, got ${bench.k}`);
+  assert.ok(Math.abs(tree.w * 1000 - 18) < 0.2 && Math.abs(tree.h * 1000 - 33) < 0.2, `expected 18×33mm, got ${tree.w * 1000}×${tree.h * 1000}mm`);
+});
+
+test("23. v0.2.2 Bug #2: small props (<120mm) next to 280mm tower trigger ZERO crowding warnings, while >=120mm pair still warns", () => {
+  const entry = {
+    key: "ws:crowd-props", title: "高楼小物件测试岛", kind: "workspace", level: 6, size: 1.6,
+    style: { houseStyle: "cottage", biome: "meadow", terrain: "plain", palette: 0, extras: [] },
+    layout: { seed: 309, floors: [1, 2], specialty: [], lively: true },
+  };
+  const catalog = {
+    styles: ["cottage"], biomes: ["meadow"], terrains: ["plain"], extras: [], coasts: [], plans: ["square"],
+    fillers: {}, leisure: {}, islands: [entry], radius: 1.3,
+  };
+  const baseSnap = islandSnapshot(entry, null, 0, catalog);
+  const baseL = layoutIsland(baseSnap.island, layoutInputs(baseSnap));
+  const noopBuild = () => {};
+
+  // 280mm landmark tower placed 6mm away from 33mm tree & 20mm bench -> ZERO crowding warnings!
+  const withSmallPropsL = {
+    ...baseL,
+    streets: [],
+    houses: baseL.houses.map((h, i) => ({ ...h, x: -0.15 + i * 0.07, z: -0.15 })),
+    fillers: [
+      { id: A1, name: "东方明珠", isAi: true, anchor: true, anchorAt: "plaza.center", landmark: true, zone: "core", x: 0, z: 0, yaw: 0, w: 0.04, d: 0.04, h: 0.28, k: 1, build: noopBuild },
+      { id: A2, name: "梧桐树", isAi: true, zone: "core", x: 0.035, z: 0, yaw: 0, w: 0.018, d: 0.018, h: 0.033, k: 1, build: noopBuild },
+      { id: A3, name: "江边长椅", isAi: true, zone: "core", x: -0.034, z: 0, yaw: 0, w: 0.016, d: 0.010, h: 0.020, k: 1, build: noopBuild },
+    ],
+  };
+  const qProps = evaluateIslandQuality(baseSnap.island, withSmallPropsL, null, { checkWalk: false, qualityProfile: "default" });
+  assert.deepEqual(qProps.crowdingWarnings, [], `small props (<120mm) must never trigger crowding: ${qProps.crowdingWarnings.join("; ")}`);
+
+  // Two >=120mm tall buildings only 8mm apart STILL trigger the tall-building crowding warning!
+  const withTwoTallL = {
+    ...withSmallPropsL,
+    fillers: [
+      { id: A1, name: "东方明珠", isAi: true, zone: "core", x: 0.04, z: 0.04, yaw: 0, w: 0.04, d: 0.04, h: 0.28, k: 1, build: noopBuild },
+      { id: A4, name: "金茂大厦", isAi: true, zone: "core", x: 0.088, z: 0.04, yaw: 0, w: 0.04, d: 0.04, h: 0.16, k: 1, build: noopBuild },
+    ],
+  };
+  const qTall = evaluateIslandQuality(baseSnap.island, withTwoTallL, null, { checkWalk: false, qualityProfile: "default" });
+  assert.ok(qTall.crowdingWarnings.length > 0, "two >=120mm tall buildings 8mm apart must still emit crowding warning");
+});
+
+test("24. v0.2.2 Bug #3: unplaceable custom template item is dropped locally with warning, NEVER teleported across river", async () => {
+  const store = createAssetStore({
+    fetchImpl: fakeFetch({
+      [A1]: boxModel(80, 120, 80, "#8d99ae"), // big building filling the slot
+      [A2]: boxModel(18, 33, 18, "#4c956c"),  // sycamore tree requested right inside the big building (no local room)
+    }),
+  });
+  const assets = [
+    { id: A1, name: "里弄大宅", type: "blocks", size: [80, 120, 80], triangles: 12, at: 1, url: `/assets/${A1}.json` },
+    { id: A2, name: "门前梧桐", type: "blocks", size: [18, 33, 18], triangles: 12, at: 1, url: `/assets/${A2}.json` },
+  ];
+  const bp = {
+    v: 2,
+    template: {
+      ground: "concrete",
+      skeleton: {
+        canal: { pts: [[0, -0.88], [0, 0.88]], w: 0.14, bridges: [0.5] },
+        roads: [{ tier: "arterial", surface: "asphalt", pts: [[-0.85, 0], [0.85, 0]] }],
+        slots: [
+          { id: "puxi_lilong", template: "crowdedLane", x: -0.42, z: -0.42, w: 0.30, d: 0.30 },
+          { id: "ljz_empty", template: "homesOnly", x: 0.45, z: 0.42, w: 0.35, d: 0.30 },
+        ],
+      },
+      blocks: {
+        crowdedLane: {
+          items: [
+            { kind: "model", model: A1, dx: 0, dz: 0 },
+            // Requested dead-center inside the 80×80mm building — cannot fit even with <=26mm local nudge!
+            { kind: "model", model: A2, dx: 0, dz: 0 },
+          ],
+        },
+        homesOnly: {
+          items: [{ kind: "home", dx: 0, dz: 0 }],
+        },
+      },
+    },
+  };
+  const isl = makeIsland({ id: "ws:no-teleport", level: 4, size: 1.8, houses: 2, bp });
+  islandBlueprint(isl, { assets, store });
+  await settle();
+  const bx = islandBlueprint(isl, { assets, store });
+  const L = layoutIsland(isl, { bp: bx.bp, extraLots: bx.extraLots });
+
+  assert.ok(L.fillers.some((f) => f.id === A1), "primary building placed in puxi_lilong");
+  assert.ok(!L.fillers.some((f) => f.id === A2), "unplaceable sycamore tree must be dropped, NOT teleported across the river");
+  assert.equal(L.droppedTemplateItems.length, 1);
+  assert.equal(L.droppedTemplateItems[0].slotId, "puxi_lilong");
+  assert.equal(L.droppedTemplateItems[0].modelId, A2);
+  assert.ok(L.warnings.some((w) => w.includes("puxi_lilong") && w.includes("门前梧桐") && w.includes("未跨区挪动")), `expected dropped warning: ${L.warnings.join("; ")}`);
+
+  // Quality evaluator & draftQuality surface the dropped-item warning as a soft warning (NOT a hard templateRatio error)
+  const q = evaluateIslandQuality(isl, L, null, { checkWalk: false, assets });
+  assert.ok(q.warnings.some((w) => w.includes("puxi_lilong") && w.includes("门前梧桐")), `evaluateIslandQuality must surface dropped warning: ${q.warnings.join("; ")}`);
+  assert.ok(!q.errors.some((e) => e.includes("模板里的楼只放下了")), `custom template local drop must be soft warning, not hard error: ${q.errors.join("; ")}`);
+});
+
 

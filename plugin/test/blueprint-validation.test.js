@@ -173,3 +173,44 @@ test("v2 requires one model per placement and rejects malformed records even whe
     assert.equal(result.normalized, null);
   }
 });
+
+test("v2 template.blocks.*.items preserves omitted w/d on model items and validates explicit mm w/d", () => {
+  const treeId = "asset-11111111-1111-4111-8111-111111111111";
+  const towerId = "asset-22222222-2222-4222-8222-222222222222";
+  const bp = {
+    v: 2,
+    template: {
+      skeleton: {
+        slots: [{ id: "lane_1", zone: "residential", x: -0.25, z: 0.1, w: 120, d: 90, template: "lane_block" }],
+      },
+      blocks: {
+        lane_block: {
+          items: [
+            { kind: "model", model: treeId, dx: -18, dz: 12 },
+            { kind: "model", model: towerId, dx: 20, dz: -10, w: 84, d: 62 },
+          ],
+        },
+      },
+    },
+  };
+  const result = validateBlueprint("ws:a", bp, catalog(), new Set([treeId, towerId]));
+  assert.equal(result.ok, true, result.errors.join("\n"));
+  const [propItem, sizedItem] = result.normalized.template.blocks.lane_block.items;
+  assert.equal(Object.hasOwn(propItem, "w"), false, "omitted w must not be defaulted");
+  assert.equal(Object.hasOwn(propItem, "d"), false, "omitted d must not be defaulted");
+  assert.equal(sizedItem.w, 84);
+  assert.equal(sizedItem.d, 62);
+  const stored = validateBlueprint("ws:a", result.normalized, null, null, { stored: true });
+  assert.equal(stored.ok, true, stored.errors.join("\n"));
+  assert.deepEqual(stored.normalized, result.normalized);
+
+  const badWidth = validateBlueprint("ws:a", {
+    v: 2,
+    template: {
+      skeleton: { slots: [{ x: 0, z: 0, w: 100, d: 100, template: "b1" }] },
+      blocks: { b1: { items: [{ kind: "model", model: treeId, w: 700 }] } },
+    },
+  }, catalog(), new Set([treeId]));
+  assert.equal(badWidth.ok, false);
+  assert.match(badWidth.errors.join("\n"), /超出范围/);
+});

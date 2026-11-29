@@ -30,7 +30,7 @@ import {
 } from "./templates/index.js";
 import { angleDiff, clamp, hashString, mulberry32, yawOf } from "./util.js";
 import { resolveHouseReplacement } from "./blueprint.js";
-import { STYLE_GROUNDS } from "../shared/recipe.js";
+import { MAX_AI_MODEL_TRIANGLES, STYLE_GROUNDS } from "../shared/recipe.js";
 
 const DEG = Math.PI / 180;
 const TREE_R = 0.009;
@@ -886,23 +886,27 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
         } else if (kind === "model") {
           slotHasModel = true;
           const mid = typeof it.model === "string" ? it.model : it.resolvedModel?.id ?? `custom:${ii}`;
+          const itemW = Number.isFinite(it.w) && it.w > 0 ? (it.w > 1 ? it.w * 0.001 : it.w) : null;
+          const itemD = Number.isFinite(it.d) && it.d > 0 ? (it.d > 1 ? it.d * 0.001 : it.d) : null;
           allModelItems.push({
             modelId: mid,
             resolvedCustomModel: it.resolvedModel ?? null,
             x: ix, z: iz, yaw: iyaw,
             k: Number.isFinite(it.scale) && it.scale > 0 ? clamp(it.scale, 0.2, 4) : (Number.isFinite(it.k) && it.k > 0 ? it.k : 1),
+            itemW, itemD,
             minLevel: itemMinLv, maxLevel: itemMaxLv,
-            slotIdx: si, itemIdx: ii, lotKey: key,
+            slotIdx: si, slotId: slot.id ?? `slot:${si}`, itemIdx: ii, lotKey: key,
             templateId: slot.template,
             reason: `模板:${slot.template}`,
             slotCx: cx, slotCz: cz, slotYaw: syaw, slotW: bw, slotD: bd,
             zone,
+            isCustomItem: true,
           });
         } else if (kind === "tree") {
-          allTreeItems.push({ kind: it.tree ?? it.treeKind ?? "round", x: ix, z: iz, minLevel: itemMinLv, slotIdx: si });
+          allTreeItems.push({ kind: it.tree ?? it.treeKind ?? "round", x: ix, z: iz, minLevel: itemMinLv, slotIdx: si, slotId: slot.id ?? `slot:${si}`, templateId: slot.template, isCustomItem: true });
         } else if (kind === "prop") {
           const pKind = it.prop ?? it.model;
-          if (typeof pKind === "string") allPropItems.push({ kind: pKind, x: ix, z: iz, yaw: iyaw, minLevel: itemMinLv, slotIdx: si });
+          if (typeof pKind === "string") allPropItems.push({ kind: pKind, x: ix, z: iz, yaw: iyaw, minLevel: itemMinLv, slotIdx: si, slotId: slot.id ?? `slot:${si}`, templateId: slot.template, isCustomItem: true });
         }
       }
       if (!slotHasHome || slotHasModel) {
@@ -1074,6 +1078,32 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
 
   const revealedCandidates = [];
   const templateReport = { expected: 0, placed: 0, skipped: [] };
+  const droppedCustomItems = [];
+  const DROP_REASON_ZH = {
+    home: "与住宅重叠",
+    model: "与其他建筑重叠",
+    street: "压在道路上",
+    canal: "压在水系/河道上",
+    coast: "超出海岸线",
+    plaza: "压在中心广场上",
+    dock: "挡住码头通道",
+    door: "挡住住宅门口",
+    passage: "挡住桥头/通道",
+    pond: "压在池塘上",
+    wall: "与围墙重叠",
+    work: "与专长工位冲突",
+    fit: "局部空间不足",
+  };
+  const crossesCanal = (x0, z0, x1, z1) => {
+    if (!canalWorld?.pts || canalWorld.pts.length < 2) return false;
+    const lim = canalWorld.w * 0.42;
+    for (const f of [0.25, 0.5, 0.75, 1.0]) {
+      const px = x0 + (x1 - x0) * f;
+      const pz = z0 + (z1 - z0) * f;
+      if (polyDist(px, pz, canalWorld.pts) < lim) return true;
+    }
+    return false;
+  };
   const HERO_IDS = new Set([
     "cathedral", "castle-keep",
     "factory-hall", "cooling-tower", "gantry-crane", "container-stack",
@@ -1109,10 +1139,21 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
       const isActiveAtLevel = level >= effMinLv && level <= it.maxLevel;
       if (isActiveAtLevel) templateReport.expected++;
 
+      const isCustomItem = Boolean(it.isCustomItem);
       const isHero = HERO_IDS.has(it.modelId);
       const isSpanning = it.modelId === "canal-bridge";
+      const isSmallProp = isCustomItem && Math.max(resolved.w, resolved.d) <= 45;
       const yaw = it.yaw;
       const fx = Math.sin(yaw), fz = Math.cos(yaw);
+
+      // For custom template items: omitted w/d defaults to the model's own intrinsic size (scale = it.k, i.e. 1.0x).
+      // Explicit w/d fits down via Math.min(1, fitK(...)) without upscaling.
+      let baseK = it.k;
+      if (isCustomItem && (it.itemW != null || it.itemD != null)) {
+        const targetW = it.itemW ?? (resolved.w / 1000);
+        const targetD = it.itemD ?? (resolved.d / 1000);
+        baseK = it.k * Math.min(1, fitK(resolved, targetW, targetD));
+      }
 
       const diagnoseSpot = (cx, cz, cw, cd, yw = yaw, relaxed = false) => {
         const fxx = Math.sin(yw), fzz = Math.cos(yw);
@@ -1127,65 +1168,117 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
         if (dockOff(cx, cz) < S.dock.wBig / 2 + Math.min(cw, cd) * 0.40 + 0.003) return { ok: false, reason: "dock" };
         if (passageKeepouts.some(([px, pz, pr]) => boxPointDist(box, px, pz) < pr)) return { ok: false, reason: "passage" };
         if (canalWorld && polyDist(cx, cz, canalWorld.pts) < canalWorld.w * 0.48 + Math.min(cw, cd) * 0.36) return { ok: false, reason: "canal" };
-        if (homeBoxes.some((hb) => boxesOverlap(box, hb, relaxed ? 0.002 : isHero ? 0.006 : 0.004))) return { ok: false, reason: "home" };
-        if (doorWaysRef.some(([dx, dz]) => boxPointDist(box, dx, dz) < BODY_R + (relaxed ? 0.002 : 0.004))) return { ok: false, reason: "door" };
+        const homePad = relaxed ? (isSmallProp ? 0.001 : 0.002) : (isHero ? 0.006 : 0.004);
+        if (homeBoxes.some((hb) => boxesOverlap(box, hb, homePad))) return { ok: false, reason: "home" };
+        const doorPad = BODY_R + (relaxed ? (isSmallProp ? 0.001 : 0.002) : 0.004);
+        if (doorWaysRef.some(([dx, dz]) => boxPointDist(box, dx, dz) < doorPad)) return { ok: false, reason: "door" };
         if (!relaxed && avoidWorkSlots && workKeepouts.some((wk) => boxPointDist(box, wk.x, wk.z) < 0.048)) return { ok: false, reason: "work" };
         if (wallReservedBoxes.some((wb) => boxesOverlap(box, wb, relaxed ? 0.002 : isHero ? 0.006 : 0.003))) return { ok: false, reason: "wall" };
-        if (reservedModelBoxes.some((rb) => boxesOverlap(box, rb.box, relaxed ? 0.001 : 0.002))) return { ok: false, reason: "model" };
+        const modelPad = relaxed ? (isSmallProp ? 0.0005 : 0.001) : 0.002;
+        if (reservedModelBoxes.some((rb) => boxesOverlap(box, rb.box, modelPad))) return { ok: false, reason: "model" };
         return { ok: true, box };
       };
 
-      // Try ideal spot first, then gentle within-cell nudges, scale adjustments, and finally a clean fallback cell!
-      let placedBox = null, kEff = it.k, x = it.x, z = it.z, yEff = yaw, w = 0, d = 0, h = 0;
+      // Try ideal spot first, then gentle within-cell nudges.
+      let placedBox = null, kEff = baseK, x = it.x, z = it.z, yEff = yaw, w = 0, d = 0, h = 0;
       let lastReason = "fit";
-      const scales = isHero ? [1.0, 0.88, 0.76, 0.64, 0.52, 0.42] : [1.0, 0.86, 0.72, 0.58, 0.46];
-      const nudges = [
-        [0, 0],
-        [0.014, 0], [-0.014, 0], [0, 0.014], [0, -0.014],
-        [0.026, 0], [-0.026, 0], [0, 0.026], [0, -0.026],
-        [0.018, 0.018], [-0.018, 0.018], [0.018, -0.018], [-0.018, -0.018],
-      ];
-      fitLoop: for (const relaxed of [false, true]) {
-        for (const s of scales) {
-          const ck = it.k * s;
+
+      if (isCustomItem) {
+        // Custom template items: try full 1.0x scale (strict + relaxed) locally within <= 26mm FIRST,
+        // NEVER shrink small props (<= 45mm), NEVER cross a canal, and NEVER teleport across the island!
+        const customScales = isSmallProp ? [1.0] : [1.0, 0.92, 0.84, 0.75];
+        const localNudges = [
+          [0, 0],
+          [0.010, 0], [-0.010, 0], [0, 0.010], [0, -0.010],
+          [0.018, 0], [-0.018, 0], [0, 0.018], [0, -0.018],
+          [0.014, 0.014], [-0.014, 0.014], [0.014, -0.014], [-0.014, -0.014],
+          [0.026, 0], [-0.026, 0], [0, 0.026], [0, -0.026],
+        ];
+        customFitLoop: for (const s of customScales) {
+          const ck = baseK * s;
           const cw = (resolved.w / 1000) * ck, cd = (resolved.d / 1000) * ck, ch = (resolved.h / 1000) * ck;
-          for (const [nx, nz] of nudges) {
-            const [ox, oz] = rotY(nx, nz, it.slotYaw ?? yaw);
-            const cx = it.x + ox, cz = it.z + oz;
-            const res = diagnoseSpot(cx, cz, cw, cd, yaw, relaxed);
-            if (res.ok) { placedBox = res.box; kEff = ck; x = cx; z = cz; yEff = yaw; w = cw; d = cd; h = ch; break fitLoop; }
-            lastReason = res.reason;
-          }
-          // Try pulling toward slot center or inward on tight silhouettes
-          if (it.slotCx != null) {
-            for (const f of [0.5, 0.0]) {
-              const cx = it.slotCx + (it.x - it.slotCx) * f, cz = it.slotCz + (it.z - it.slotCz) * f;
+          for (const relaxed of [false, true]) {
+            for (const [nx, nz] of localNudges) {
+              const [ox, oz] = rotY(nx, nz, it.slotYaw ?? yaw);
+              const cx = it.x + ox, cz = it.z + oz;
+              if ((nx !== 0 || nz !== 0) && crossesCanal(it.x, it.z, cx, cz)) continue;
               const res = diagnoseSpot(cx, cz, cw, cd, yaw, relaxed);
-              if (res.ok) { placedBox = res.box; kEff = ck; x = cx; z = cz; yEff = yaw; w = cw; d = cd; h = ch; break fitLoop; }
+              if (res.ok) { placedBox = res.box; kEff = ck; x = cx; z = cz; yEff = yaw; w = cw; d = cd; h = ch; break customFitLoop; }
+              if (nx === 0 && nz === 0 && !relaxed) lastReason = res.reason;
+              else if (lastReason === "fit") lastReason = res.reason;
             }
           }
         }
-      }
-      // Whole-island clean-cell fallback so >=95% of template models always land cleanly off every street!
-      if (!placedBox) {
-        const fbScales = [0.78, 0.62, 0.48, 0.38];
-        fbLoop: for (const s of fbScales) {
-          const ck = it.k * s;
-          const cw = (resolved.w / 1000) * ck, cd = (resolved.d / 1000) * ck, ch = (resolved.h / 1000) * ck;
-          for (let k = 0; k < 120; k++) {
-            const a = skYaw + (mi * 1.37 + k * 2.399963);
-            const rr = clamp(edge(a) * (0.30 + 0.56 * ((k * 0.618034) % 1)), planLoopR + Math.max(cw, cd) * 0.6, edge(a) - Math.max(cw, cd) * 0.55);
-            const cx = Math.cos(a) * rr, cz = Math.sin(a) * rr;
-            const cy = yawOf(-cx, -cz);
-            const res = diagnoseSpot(cx, cz, cw, cd, cy, true);
-            if (res.ok) { placedBox = res.box; kEff = ck; x = cx; z = cz; yEff = cy; w = cw; d = cd; h = ch; break fbLoop; }
-            lastReason = res.reason;
+      } else {
+        const scales = isHero ? [1.0, 0.88, 0.76, 0.64, 0.52, 0.42] : [1.0, 0.86, 0.72, 0.58, 0.46];
+        const nudges = [
+          [0, 0],
+          [0.014, 0], [-0.014, 0], [0, 0.014], [0, -0.014],
+          [0.026, 0], [-0.026, 0], [0, 0.026], [0, -0.026],
+          [0.018, 0.018], [-0.018, 0.018], [0.018, -0.018], [-0.018, -0.018],
+        ];
+        fitLoop: for (const relaxed of [false, true]) {
+          for (const s of scales) {
+            const ck = baseK * s;
+            const cw = (resolved.w / 1000) * ck, cd = (resolved.d / 1000) * ck, ch = (resolved.h / 1000) * ck;
+            for (const [nx, nz] of nudges) {
+              const [ox, oz] = rotY(nx, nz, it.slotYaw ?? yaw);
+              const cx = it.x + ox, cz = it.z + oz;
+              const res = diagnoseSpot(cx, cz, cw, cd, yaw, relaxed);
+              if (res.ok) { placedBox = res.box; kEff = ck; x = cx; z = cz; yEff = yaw; w = cw; d = cd; h = ch; break fitLoop; }
+              lastReason = res.reason;
+            }
+            // Try pulling toward slot center or inward on tight silhouettes
+            if (it.slotCx != null) {
+              for (const f of [0.5, 0.0]) {
+                const cx = it.slotCx + (it.x - it.slotCx) * f, cz = it.slotCz + (it.z - it.slotCz) * f;
+                const res = diagnoseSpot(cx, cz, cw, cd, yaw, relaxed);
+                if (res.ok) { placedBox = res.box; kEff = ck; x = cx; z = cz; yEff = yaw; w = cw; d = cd; h = ch; break fitLoop; }
+              }
+            }
+          }
+        }
+        // Whole-island clean-cell fallback ONLY for built-in presets (never relocate custom template items across districts!)
+        if (!placedBox) {
+          const fbScales = [0.78, 0.62, 0.48, 0.38];
+          fbLoop: for (const s of fbScales) {
+            const ck = baseK * s;
+            const cw = (resolved.w / 1000) * ck, cd = (resolved.d / 1000) * ck, ch = (resolved.h / 1000) * ck;
+            for (let k = 0; k < 120; k++) {
+              const a = skYaw + (mi * 1.37 + k * 2.399963);
+              const rr = clamp(edge(a) * (0.30 + 0.56 * ((k * 0.618034) % 1)), planLoopR + Math.max(cw, cd) * 0.6, edge(a) - Math.max(cw, cd) * 0.55);
+              const cx = Math.cos(a) * rr, cz = Math.sin(a) * rr;
+              const cy = yawOf(-cx, -cz);
+              const res = diagnoseSpot(cx, cz, cw, cd, cy, true);
+              if (res.ok) { placedBox = res.box; kEff = ck; x = cx; z = cz; yEff = cy; w = cw; d = cd; h = ch; break fbLoop; }
+              lastReason = res.reason;
+            }
           }
         }
       }
       if (!placedBox) {
         if (isActiveAtLevel) {
-          templateReport.skipped.push({ modelId: it.modelId, templateId: it.templateId, slotIdx: it.slotIdx, reason: lastReason });
+          const reasonZh = DROP_REASON_ZH[lastReason] ?? lastReason;
+          templateReport.skipped.push({
+            modelId: it.modelId, templateId: it.templateId, slotIdx: it.slotIdx,
+            ...(it.slotId ? { slotId: it.slotId } : {}),
+            reason: lastReason,
+          });
+          if (isCustomItem) {
+            const label = resolved.name && resolved.name !== it.modelId ? `「${resolved.name}」(${it.modelId})` : it.modelId;
+            const reqMm = `(${Math.round(it.x * 1000)}, ${Math.round(it.z * 1000)})`;
+            droppedCustomItems.push({
+              slotId: it.slotId ?? `slot:${it.slotIdx}`,
+              templateId: it.templateId,
+              modelId: it.modelId,
+              name: resolved.name ?? it.modelId,
+              lotKey: it.lotKey,
+              x: it.x, z: it.z,
+              reason: lastReason,
+              reasonZh,
+              warning: `街区 [${it.slotId ?? it.templateId}] 中 ${label} 在 ${reqMm} 放不下（${reasonZh}），已原地跳过，未跨区挪动`,
+            });
+          }
         }
         continue;
       }
@@ -1813,7 +1906,22 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
   for (const tp of allPropItems) {
     if (level < tp.minLevel) continue;
     const rad = EXTRA_MODELS[tp.kind]?.rad ?? 0.014;
-    if (!propFree(tp.x, tp.z, rad, { onPath: true })) continue;
+    if (!propFree(tp.x, tp.z, rad, { onPath: true })) {
+      if (tp.isCustomItem) {
+        const reqMm = `(${Math.round(tp.x * 1000)}, ${Math.round(tp.z * 1000)})`;
+        droppedCustomItems.push({
+          slotId: tp.slotId ?? `slot:${tp.slotIdx}`,
+          templateId: tp.templateId,
+          modelId: tp.kind,
+          name: tp.kind,
+          x: tp.x, z: tp.z,
+          reason: "fit",
+          reasonZh: "局部空间不足或挡路",
+          warning: `街区 [${tp.slotId ?? tp.templateId}] 中装饰 ${tp.kind} 在 ${reqMm} 放不下（局部空间不足或挡路），已原地跳过，未跨区挪动`,
+        });
+      }
+      continue;
+    }
     props.push({ kind: tp.kind, x: tp.x, z: tp.z, rad, yaw: tp.yaw });
     obstacles.push({ kind: tp.kind, x: tp.x, z: tp.z, rad });
   }
@@ -1870,8 +1978,22 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
   };
   for (const ti of allTreeItems) {
     if (level < ti.minLevel) continue;
-    if (!propFree(ti.x, ti.z, TREE_R + 0.002, { onPath: false })) continue;
-    if (trees.some((t) => Math.hypot(t.x - ti.x, t.z - ti.z) < 0.022)) continue;
+    if (!propFree(ti.x, ti.z, TREE_R + 0.002, { onPath: false }) || trees.some((t) => Math.hypot(t.x - ti.x, t.z - ti.z) < 0.022)) {
+      if (ti.isCustomItem) {
+        const reqMm = `(${Math.round(ti.x * 1000)}, ${Math.round(ti.z * 1000)})`;
+        droppedCustomItems.push({
+          slotId: ti.slotId ?? `slot:${ti.slotIdx}`,
+          templateId: ti.templateId,
+          modelId: `tree:${ti.kind}`,
+          name: `树木(${ti.kind})`,
+          x: ti.x, z: ti.z,
+          reason: "fit",
+          reasonZh: "局部空间不足或挡路",
+          warning: `街区 [${ti.slotId ?? ti.templateId}] 中树木(${ti.kind})在 ${reqMm} 放不下（局部空间不足或挡路），已原地跳过，未跨区挪动`,
+        });
+      }
+      continue;
+    }
     addTree(ti.x, ti.z, ti.kind, 0.85 + rnd() * 0.35, TREE_R, true);
   }
   // Outer rim trees + open-pocket parks/groves: eliminate barren wasteland on all sizes & levels
@@ -2125,12 +2247,14 @@ export function* layoutTemplateIslandSteps(isl, ctx) {
     loop, stations, chatPairs: [], fountain, viewA, extras, offshore,
     plan, fillers, streets, leisure, coast, coastKind, extraLots: [],
     vignettes: [], zones: plan.zones, anchorSlots: [], anchorsByAt: {}, anchors: [],
-    aiBudget: { limit: 60000, originalTriangles: 0, totalTriangles: 0, keptCount: 0, droppedCount: 0, dropped: [], overview: { totalTriangles: 0, usePlaceholderBoxes: false }, warnings: [] },
-    warnings: [],
+    aiBudget: { limit: MAX_AI_MODEL_TRIANGLES, originalTriangles: 0, totalTriangles: 0, keptCount: 0, droppedCount: 0, dropped: [], overview: { totalTriangles: 0, usePlaceholderBoxes: false }, warnings: [] },
+    warnings: droppedCustomItems.map((d) => d.warning),
     rails: railTracks.map((t) => t.pts),
     railTracks,
     // Template-engine specific surface & geometry metadata read by build.js & quality gate
     templateMode: true,
+    customTemplateMode: Boolean(customTpl),
+    droppedTemplateItems: droppedCustomItems,
     skeletonId: skeleton.id,
     sizeTier: skeleton.sizeTier ?? (spec.size <= 1.35 ? "small" : spec.size <= 1.95 ? "medium" : "large"),
     templateGround: skeleton.ground,

@@ -90,7 +90,7 @@ export function draftQuality(snapshot, options = layoutInputs(snapshot), levels 
       const details = q.overlapDetails.slice(0, 3).map((s) => s.replace(" <> ", " 和 ")).join("；");
       sayError(level, `${q.overlaps} 处楼互相重叠（${details}）`);
     }
-    if (q.templateMode && q.templateRatio < 0.95) sayError(level, `模板里的楼只放下了 ${q.templatePlaced}/${q.templateExpected}`);
+    if (q.templateMode && !L.customTemplateMode && q.templateRatio < 0.95) sayError(level, `模板里的楼只放下了 ${q.templatePlaced}/${q.templateExpected}`);
     if (q.emptyRatio > 0.15) sayError(level, `空地约 ${Math.round(q.emptyRatio * 100)}%（内置预设不超过 15%）`);
     if (!q.homesOk) sayError(level, `住宅 ${q.homes} 栋，应有 ${q.expectedHomes} 栋（每栋都要放得下）`);
     if (q.walkIssues) sayError(level, `${q.walkIssues} 处人走不到（${q.walkDetails.slice(0, 2).join("；")}）`);

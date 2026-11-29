@@ -474,18 +474,21 @@ function summarizeAndCheckAiModels(L, { blocks = null, assets = null, bp = null,
     skylineWarnings.push(`tall-skyline: 最高自制楼 ${label} 高 ${Math.round(maxCustomHeightMm)}mm，超过岛半径 ${islandRadiusMm}mm 的 ${skylineLimit} 倍（${ratio}）`);
   }
 
-  // e) Crowding / facade occlusion check for tall custom AI buildings (h > 120mm)
+  // e) Crowding / facade occlusion check for tall custom AI buildings (BOTH buildings must be >= 120mm tall;
+  // small props like 33mm trees, 20mm benches, or 45mm subway entrances never trigger tall-building crowding!)
   const crowdingWarnings = [];
-  const tallCustom = aiPlaced.filter((a) => a.h * 1000 > 120);
+  const tallCustom = aiPlaced.filter((a) => a.h * 1000 >= 120);
   if (tallCustom.length) {
-    const neighbors = allBuildings.map((item) => ({
-      id: item.id,
-      x: Number.isFinite(item.b?.x) ? item.b.x : item.box.cx,
-      z: Number.isFinite(item.b?.z) ? item.b.z : item.box.cz,
-      hMm: heightOf(item),
-      box: item.box,
-      ref: item.b,
-    }));
+    const neighbors = allBuildings
+      .map((item) => ({
+        id: item.id,
+        x: Number.isFinite(item.b?.x) ? item.b.x : item.box.cx,
+        z: Number.isFinite(item.b?.z) ? item.b.z : item.box.cz,
+        hMm: heightOf(item),
+        box: item.box,
+        ref: item.b,
+      }))
+      .filter((nb) => nb.hMm >= 120);
     const extremeItems = [];
     const tightPairs = [];
     const seenPairs = new Set();
@@ -826,9 +829,12 @@ export function evaluateIslandQuality(isl, L, preset = null, { checkWalk = true,
     scaleWarnings, clusterWarnings, geometryIssues, skylineWarnings, crowdingWarnings,
     islandRadiusMm, maxBuildingMm, maxCustomHeightMm, maxHeightRatio, modelSummary,
   } = summarizeAndCheckAiModels(L, { blocks, assets, bp, allBuildings, qualityProfile: effProfile });
-  const warnings = [...scaleWarnings, ...clusterWarnings, ...geometryIssues, ...skylineWarnings, ...crowdingWarnings];
+  const droppedTemplateWarnings = Array.isArray(L.droppedTemplateItems)
+    ? L.droppedTemplateItems.map((d) => d.warning).filter(Boolean)
+    : [];
+  const warnings = [...scaleWarnings, ...clusterWarnings, ...geometryIssues, ...skylineWarnings, ...crowdingWarnings, ...droppedTemplateWarnings];
 
-  const templateOk = !L.templateMode || (templateRatio >= 0.95 && templateSkipped.every((s) => typeof s.reason === "string" && s.reason.length > 0));
+  const templateOk = !L.templateMode || L.customTemplateMode || (templateRatio >= 0.95 && templateSkipped.every((s) => typeof s.reason === "string" && s.reason.length > 0));
   const errors = [];
   if (onRoadDetails.length > 0) errors.push(`${onRoadDetails.length} 栋楼压在路上（${onRoadDetails.slice(0, 3).join("；")}）`);
   if (overlapDetails.length > 0) errors.push(`${overlapDetails.length} 处楼互相重叠（${overlapDetails.slice(0, 3).map((s) => s.replace(" <> ", " 和 ")).join("；")}）`);
