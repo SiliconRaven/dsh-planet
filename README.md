@@ -39,14 +39,36 @@
 
 **让 AI 改岛**
 - 在岛的「自定义 → 让 AI 改」里写下想法，会直接在星球里打开一个浮动对话窗（也可以在任意 DSH 对话里输入 `/planet 想要的样子`）。AI 会一步步写出草稿并在星球上实时预览；即使关掉岛卡片和自定义面板，屏幕上方中央也会浮出草稿操作条，随时可以「采用 / 看原样 / 丢弃」。丢弃草稿时如果这次新造了模型，会弹出清理确认框让你勾选是否一并删除。
-- AI 能拿到包含真实分区地块尺寸的文字地图、8 篇内置改岛教程以及深度质量检查（压路、重叠、空地、可达性、自制模型缩放与扎堆、积木悬空/偏移检查）；能看图的模型还能通过后台无头 Chrome / Edge 拿到单模型四视图（附 36 mm 小人比例尺）以及全岛、街道近景、特写和夜景截图（只有岛，没有界面）。
-- 自制积木模型支持夜间自动亮灯的 `window` 窗户材质、原地更新与废稿清理，并支持避开道路的语义锚点摆放。
+- 支持**两层 AI 建岛**（9 篇内置教程：默认层 + `expert` 专家层）与**参数化建筑套件**（`kind: "building"`，声明式一键生成贴地、带可开合真门扇与夜亮窗的建筑）：默认层支持地面与风格解耦、住宅模型池、无扣额试算（`dryRun`）与步间地图对比（`mapDiff`）；专家层开放数据化街区模板、单地块控制与岛内自画道路/河道桥梁。
+- AI 能拿到包含真实分区地块尺寸的文字地图和两级质量检查（硬错误 / 软提醒）；能看图的模型还能通过后台无头 Chrome / Edge 拿到单模型四视图（附 36 mm 小人比例尺）以及带小人比例参照的自由 3D 机位、街道近景、特写和夜景截图（只有岛，没有界面）。自制积木模型支持 `window` 夜亮窗、`wedge`/`gable`/`arch`/`extrude` 形状、原地更新与废稿清理。
 
 **Token 钱包**：顶栏显示你在 DSH 里用掉的全部 token（输入、输出、缓存读写，从历史累计）。它不影响岛的成长。
 
 ## 安装
 
-需要 DSH 桌面版 0.2.2（`>=0.2.2-rc.5`）。在 DSH 的插件市场里搜 `dsh-planet` 安装；或者从源码装：
+需要 DSH 桌面版 0.2.2（`>=0.2.2-rc.5`）。安装完成后重启 DSH，侧栏就会多一个「星球」。
+
+### 方式一：通过 npm 安装（推荐）
+
+在 DSH 左侧 **「插件 → 安装」** 里输入 `dsh-planet`（如需指定版本填 `dsh-planet@0.2.0`），或使用命令行：
+
+```bash
+dsh plugin --profile <profile> add dsh-planet
+```
+
+### 方式二：通过 GitHub Release `.tgz` 链接安装
+
+在 DSH 左侧 **「插件 → 安装」** 里直接粘贴最新 Release 压缩包链接：
+
+```text
+https://github.com/SiliconRaven/dsh-planet/releases/latest/download/dsh-planet.tgz
+```
+
+也可以到 [Releases](https://github.com/SiliconRaven/dsh-planet/releases) 页面复制指定版本的 `dsh-planet-<版本>.tgz` 链接。
+
+> **注意**：不要直接粘贴 GitHub 仓库首页地址（`https://github.com/SiliconRaven/dsh-planet`）——插件包位于 `plugin/` 子目录且源码仓库不含预编译产物，直接填仓库地址会提示 `declares no dsh.bundle`。
+
+### 方式三：从源码安装（开发）
 
 ```powershell
 git clone https://github.com/SiliconRaven/dsh-planet.git
@@ -56,9 +78,12 @@ node tools/build.mjs --release           # 生成 lib/
 node tools/dev-install.mjs install .     # 链接进 DSH 的桌面配置（会备份改动的文件）
 ```
 
-然后重启 DSH，侧栏会多一个「星球」。以后更新插件：拉取代码、重新 `--release`；改到宿主部分时，星球顶部会提示「重启一次 DSH」。
+卸载源码链接：`node tools/dev-install.mjs uninstall .`，再重启 DSH。
 
-卸载：`node tools/dev-install.mjs uninstall .`，再重启 DSH。
+### 如何更新（数据不丢失）
+
+- DSH 内更新插件需先卸载旧版，再通过 npm 包名或 `.tgz` 链接安装新版并重启 DSH（源码安装时拉取代码后重新 `--release`，改到宿主部分时星球顶部会提示「重启一次 DSH」）。
+- 所有自制模型、岛屿蓝图、草稿与预设都独立保存在 `~/.dsh/dsh-planet/`，卸载重装**不会丢失**任何已建好的模型和岛屿。
 
 ## 自己做小人（自定义模型与动作）
 
@@ -120,7 +145,7 @@ node tools/build.mjs --release # 发布构建 → lib/（DSH 读这里）
 
 **dsh-planet** turns DeepSeek Harness into a small planet you can play with: one island per project, one little person per conversation. See at a glance who is busy and who is waiting for you, approve requests, open conversations in floating windows, and grow each island into a town. Residents get everyday Eastern/Western names by default, and you can upload your own name list (`.txt` / `.csv` / `.json`) under **Settings → 居民名单** or rename individuals inline.
 
-It includes 11 building styles, 12 built-in presets, a Lv.1–6 growth preview slider, a model library with batch export/delete, an inspect mode, a free camera, an experimental continent layout, custom character/animation packs (`~/.dsh/dsh-planet/packs/<id>/`, see `docs/character-packs.md`), and a host-side Mod API (`ctx.inject(["dshPlanet"])`, see `docs/mod-api.md`) for notifications, badges, bubbles, island notes, and plugin-owned planets. Open **Customize → 让 AI 改** to launch an in-planet floating chat window (or type `/planet <what you want>` in any DSH conversation) to let the AI redesign an island as a live draft with a top-center floating draft bar, 4-view model previews, street/closeup/night views, and automated quality checks. Rendering adapts automatically across 7 quality tiers (remembered per GPU) with power-saving frame throttling. Requires DSH desktop 0.2.2 (`>=0.2.2-rc.5`); install `dsh-planet` from the DSH plugin marketplace or from source above. Everything stays local in `~/.dsh/dsh-planet/`.
+It includes 11 building styles, 12 built-in presets, a Lv.1–6 growth preview slider, a model library with batch export/delete, an inspect mode, a free camera, an experimental continent layout, custom character/animation packs (`~/.dsh/dsh-planet/packs/<id>/`, see `docs/character-packs.md`), and a host-side Mod API (`ctx.inject(["dshPlanet"])`, see `docs/mod-api.md`) for notifications, badges, bubbles, island notes, and plugin-owned planets. Open **Customize → 让 AI 改** to launch an in-planet floating chat window (or type `/planet <what you want>` in any DSH conversation) to let the AI redesign an island as a live draft with a top-center floating draft bar, a declarative parametric building kit, decoupled ground/styles, dry-run & map diffs, 4-view model previews, free 3D camera views with 36mm resident scale reference, and two-tier quality checks. Rendering adapts automatically across 7 quality tiers (remembered per GPU) with power-saving frame throttling. Requires DSH desktop 0.2.2 (`>=0.2.2-rc.5`); install via npm (`dsh-planet`), via the GitHub Release tarball (`https://github.com/SiliconRaven/dsh-planet/releases/latest/download/dsh-planet.tgz` — do not paste the GitHub repo URL directly), or from source above. Everything stays local in `~/.dsh/dsh-planet/` and survives uninstall/reinstall upgrades.
 
 ## 许可证
 
